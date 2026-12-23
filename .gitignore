@@ -3,8 +3,7 @@ __pycache__/
 .boss/
 boss.toml
 
-# OpenSpec change work areas and review artifacts stay local
-openspec/changes/
+# OpenSpec queue, journal and review artifacts stay local
 openspec/parked-changes/
 openspec/journal.md
 openspec/queue.md
