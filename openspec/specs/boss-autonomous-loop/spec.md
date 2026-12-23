@@ -552,7 +552,7 @@ evidence in journal and supervisor diagnostics.
 
 ### Requirement: Claude Code OpenSpec command spellings
 
-For `kind = "claude"`, runtime apply templates, explore prompts and plan prompts SHALL use `/openspec-apply-change`, `/openspec-explore` and `/openspec-propose`. Claude prompts SHALL reject `/opsx:` spellings, and Codex and OpenCode spellings SHALL remain unchanged.
+For `kind = "claude"`, runtime apply templates, explore prompts and plan prompts SHALL use `/openspec-apply-change`, `/openspec-explore` and `/openspec-propose`. Claude prompts SHALL reject `/opsx:` spellings, and Codex spellings SHALL remain unchanged.
 
 #### Scenario: Claude default apply template
 
@@ -571,8 +571,8 @@ For `kind = "claude"`, runtime apply templates, explore prompts and plan prompts
 
 #### Scenario: Other engine spellings unchanged
 
-- **WHEN** the runtime resolves Codex or OpenCode apply, explore or propose spellings
-- **THEN** it keeps `$openspec-*` for Codex and `/opsx-*` for OpenCode as before
+- **WHEN** the runtime resolves Codex apply, explore or propose spellings
+- **THEN** it keeps `$openspec-*` for Codex as before
 
 ### Requirement: Queue entry runner overrides
 
@@ -869,3 +869,60 @@ Every autonomous boss-agent decision SHALL be journaled with the event or reques
 
 - **WHEN** a decision-worthy pause occurs and `roles.boss` is unset or its agent turn fails
 - **THEN** the pending operator request remains unanswered, the failure is journaled and the supervisor does not loop on agent retries
+
+### Requirement: OpenCode OpenSpec skill spellings
+
+For `kind = "opencode"`, runtime apply templates, explore prompts and plan prompts SHALL use the installed OpenSpec 2.4+ skill spellings `/openspec-explore`, `/openspec-propose` and `/openspec-apply-change {change}`. Default apply templates for OpenCode SHALL resolve to `/openspec-apply-change {change}`.
+
+#### Scenario: OpenCode default apply template
+
+- **WHEN** the runtime resolves a default apply template for an OpenCode runner without a configured `apply` value
+- **THEN** the template is `/openspec-apply-change {change}`
+
+#### Scenario: OpenCode explore and propose prompt
+
+- **WHEN** the runtime composes an explore or plan prompt for an OpenCode runner
+- **THEN** it names `/openspec-explore` for exploration and `/openspec-propose` for creating artifacts
+
+#### Scenario: OpenCode generated plan prompt
+
+- **WHEN** a plan worker starts for an OpenCode runner
+- **THEN** its prompt begins with `/openspec-explore <scope>` and names `/openspec-propose <scope>` for creating artifacts
+
+### Requirement: OpenCode legacy plan prompt rejection
+
+OpenCode plan prompts SHALL reject legacy `/opsx-*` and `/opsx:*` spellings in the first token or body with `plan_prompt_engine`, naming `/openspec-explore` as the expected spelling, and SHALL start no worker. Beginning with `/openspec-propose` SHALL fail with `plan_prompt_propose` and start no worker.
+
+#### Scenario: Legacy OpenCode token rejected
+
+- **WHEN** an OpenCode plan prompt begins with `/opsx:explore`, `/opsx-explore`, `/opsx:propose` or `/opsx-propose`
+- **THEN** plan start fails with `plan_prompt_engine`, names `/openspec-explore`, and starts no worker
+
+#### Scenario: Embedded legacy OpenCode spelling rejected
+
+- **WHEN** an OpenCode plan prompt contains a legacy `/opsx-*` or `/opsx:*` spelling in the operator body
+- **THEN** plan start fails with `plan_prompt_engine` and starts no worker
+
+#### Scenario: OpenCode propose-first prompt rejected
+
+- **WHEN** an OpenCode plan prompt begins with `/openspec-propose`
+- **THEN** plan start fails with `plan_prompt_propose` and starts no worker
+
+### Requirement: Portable test count detection
+
+The test gate SHALL extract executed test counts with portable POSIX and BSD-sed-compatible expressions on both macOS and Linux, recognizing `Ran N tests` and `Ran 1 test` as well as `# tests N` and the existing `1..N`, `N passed`, `Tests: N passed` and `N ok` formats. A green suite reporting `Ran 3 tests` or `# tests 3` SHALL NOT be rejected as `zero_tests`.
+
+#### Scenario: Ran N tests format on BSD sed
+
+- **WHEN** a green suite log reports `Ran 3 tests` and the gate runs under BSD sed
+- **THEN** the executed test count is 3 and the gate passes
+
+#### Scenario: Hash tests format on BSD sed
+
+- **WHEN** a green suite log reports `# tests 3` and the gate runs under BSD sed
+- **THEN** the executed test count is 3 and the gate passes
+
+#### Scenario: Existing count formats preserved
+
+- **WHEN** a suite log reports an existing format such as `1..4`, `5 passed`, `Tests: 6 passed` or `7 ok`
+- **THEN** the gate extracts that positive count as before

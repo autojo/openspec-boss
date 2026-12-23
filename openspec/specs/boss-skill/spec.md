@@ -151,3 +151,22 @@ or reviewer to run the full suite does not override that boundary.
 
 - **WHEN** the skill describes worker and reviewer prompts
 - **THEN** it states that project instructions demanding the full suite from a worker or reviewer do not override the runtime gate ownership
+
+### Requirement: Engine-specific OpenSpec skill documentation
+
+The `boss` skill, `README.md` and the shipped OpenCode agent profiles SHALL present the installed engine-specific OpenSpec skill spellings: Claude Code and OpenCode use `/openspec-explore`, `/openspec-propose` and `/openspec-apply-change {change}`, while Codex uses `$openspec-explore`, `$openspec-propose` and `$openspec-apply-change {change}`. They SHALL NOT present `/opsx-*` spellings as current OpenCode skills.
+
+#### Scenario: Skill table names OpenCode skills
+
+- **WHEN** the `boss` skill spelling table is read
+- **THEN** the OpenCode row lists `/openspec-explore`, `/openspec-propose` and `/openspec-apply-change {change}`
+
+#### Scenario: README example and table use OpenCode skills
+
+- **WHEN** the README runner example and spelling table are read
+- **THEN** the OpenCode runner uses `apply = "/openspec-apply-change {change}"` and the OpenCode row lists the installed `/openspec-*` skill spellings
+
+#### Scenario: OpenCode agent profiles name installed skills
+
+- **WHEN** `config/opencode/agents/boss-plan.md` and `boss-apply.md` are read
+- **THEN** the plan profile names `/openspec-explore` and `/openspec-propose`, the apply profile names `/openspec-apply-change`, and neither points at `/opsx-*` commands

@@ -197,3 +197,27 @@ Invalid types, unknown keys or invalid limits in `[agent]` SHALL fail with a nam
 
 - **WHEN** `[agent]` has a negative retry cap, non-integer limit, unknown key or non-boolean `enabled`
 - **THEN** configuration validation fails with a named agent-config error without changing project state
+
+### Requirement: OpenCode apply command doctor warning
+
+`boss doctor` SHALL warn read-only when an OpenCode runner's `apply` template uses a legacy `/opsx-*` or `/opsx:*` spelling or does not mention `openspec-apply-change`, naming the runner, the template and the expected `/openspec-apply-change {change}`. `boss init` SHALL emit `apply = "/openspec-apply-change {change}"` for OpenCode runners. The runtime SHALL NOT modify an existing project `boss.toml`.
+
+#### Scenario: Legacy OpenCode spelling is reported
+
+- **WHEN** `boss doctor` inspects an OpenCode runner whose `apply` template uses `/opsx-apply {change}` or `/opsx:apply {change}`
+- **THEN** it reports a warning naming the runner, the template and `/openspec-apply-change {change}`, without modifying `boss.toml`
+
+#### Scenario: Custom OpenCode template is reported
+
+- **WHEN** `boss doctor` inspects an OpenCode runner whose `apply` template does not mention `openspec-apply-change`
+- **THEN** it reports a read-only warning naming the runner, the template and `/openspec-apply-change {change}`
+
+#### Scenario: Correct OpenCode template is accepted
+
+- **WHEN** an OpenCode runner's `apply` template uses `/openspec-apply-change {change}`
+- **THEN** the OpenCode apply-command check reports ok
+
+#### Scenario: Generated template uses OpenCode skill name
+
+- **WHEN** `boss init` generates a project configuration with an OpenCode runner
+- **THEN** the generated runner uses `apply = "/openspec-apply-change {change}"`
