@@ -39,7 +39,7 @@ check_eq "installer: runtime removed" "absent" "$([ -e "$IHOME/.local/bin/boss" 
 # 17. Prompt delivery failure keeps worker-turn ownership consistent and
 # apply/fix prompts leave the acceptance suite to the runtime.
 new_stub_state prompt-cleanup
-locked_apply="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; compose_apply_prompt "/p" "c" "{\"kind\":\"opencode\",\"apply\":\"/opsx-apply {change}\"}" "branch" "TMPDIR=/x npm test"' _ "$ROOT")"
+locked_apply="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; compose_apply_prompt "/p" "c" "{\"kind\":\"opencode\",\"apply\":\"/openspec-apply-change {change}\"}" "branch" "TMPDIR=/x npm test"' _ "$ROOT")"
 check_contains "prompt suite: apply runtime owns acceptance" "boss runtime owns the acceptance test gate" "$locked_apply"
 check_contains "prompt suite: apply allows focused diagnostics" "focused diagnostics" "$locked_apply"
 check_not_contains "prompt suite: apply omits full suite command" "TMPDIR=/x npm test" "$locked_apply"

@@ -121,6 +121,35 @@ for bad_timeout in abc 0 -5 1.5; do
   check_contains "boss test: timeout override '$bad_timeout' token" "invalid_test_timeout" "$err"
   check_contains "boss test: timeout override '$bad_timeout' message" "BOSS_TEST_TIMEOUT_S" "$err"
 done
+# Portable test-count extraction: BSD/GNU sed formats and gate classification.
+new_stub_state countfmt
+count_log="$STUB/count.log"
+count_for() {
+  printf '%s\n' "$1" >"$count_log"
+  bash -c '. "$1/runtime/bin/boss-lib.sh"; test_executed_count "$2"' _ "$ROOT" "$count_log"
+}
+check_eq "test count: Ran 3 tests" "3" "$(count_for 'Ran 3 tests')"
+check_eq "test count: Ran 1 test" "1" "$(count_for 'Ran 1 test')"
+check_eq "test count: # tests 3" "3" "$(count_for '# tests 3')"
+check_eq "test count: tests 3" "3" "$(count_for 'tests 3')"
+check_eq "test count: 1..4" "4" "$(count_for '1..4')"
+check_eq "test count: 5 passed" "5" "$(count_for '5 passed')"
+check_eq "test count: Tests: 6 passed" "6" "$(count_for 'Tests: 6 passed')"
+check_eq "test count: 7 ok" "7" "$(count_for '7 ok')"
+P_COUNT_RAN="$TMP/proj-testcount-ran"
+make_project "$P_COUNT_RAN"
+printf -- '- [ ] count-ran — pending\n' >"$P_COUNT_RAN/openspec/queue.md"
+sed -i 's|^command = .*|command = "echo Ran 3 tests"|' "$P_COUNT_RAN/boss.toml"
+out="$(run_boss run --project "$P_COUNT_RAN" --once --json)"
+check_eq "test count gate: Ran 3 tests passes" "pass" "$(printf '%s' "$out" | jq -r '.last_test.result')"
+check_eq "test count gate: Ran 3 tests count" "3" "$(printf '%s' "$out" | jq -r '.last_test.count')"
+check_eq "test count gate: Ran 3 tests archived" "1" "$(printf '%s' "$out" | jq -r '.archived | length')"
+P_COUNT_HASH="$TMP/proj-testcount-hash"
+make_project "$P_COUNT_HASH"
+sed -i "s|^command = .*|command = 'echo \"# tests 3\"'|" "$P_COUNT_HASH/boss.toml"
+out="$(run_boss test --project "$P_COUNT_HASH" --json)"
+check_eq "test count gate: # tests 3 passes" "pass" "$(printf '%s' "$out" | jq -r '.result')"
+check_eq "test count gate: # tests 3 count" "3" "$(printf '%s' "$out" | jq -r '.count')"
 
 # 9b. Exploration must write design.md before apply starts.
 new_stub_state no-design

@@ -98,7 +98,7 @@ spellings are engine-specific:
 | --- | --- | --- | --- |
 | Claude Code | `/openspec-explore` | `/openspec-propose` | `/openspec-apply-change {change}` |
 | Codex | `$openspec-explore` | `$openspec-propose` | `$openspec-apply-change {change}` |
-| OpenCode | `/opsx-explore` | `/opsx-propose` | `/opsx-apply {change}` |
+| OpenCode | `/openspec-explore` | `/openspec-propose` | `/openspec-apply-change {change}` |
 
 Quota models use `billing = "quota"` in `[models]`.
 

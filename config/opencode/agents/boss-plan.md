@@ -12,8 +12,8 @@ permissions:
 
 You explore one OpenSpec change and write its artifacts under `openspec/`.
 
-The prompt begins with `/opsx-explore <change>`. Run that command first; do
+The prompt begins with `/openspec-explore <change>`. Run that command first; do
 not write the change artifacts until the exploration is complete. Then write
-the proposal, design, specs and tasks through `/opsx-propose <change>`.
+the proposal, design, specs and tasks through `/openspec-propose <change>`.
 Leave the repository's code untouched. End your turn when the artifacts are
 written and hand the change back to the boss.

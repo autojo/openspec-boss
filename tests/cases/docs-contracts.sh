@@ -105,4 +105,29 @@ check_contains "gate changelog: review prompt scope" "full configured acceptance
 check_contains "gate changelog: version" "\`BOSS_VERSION\` is \`2.14.0\`" "$changelog_gate"
 check_contains "gate changelog: 2.13.0 heading retained" "## 2.13.0" "$changelog_gate"
 
+# 37. Engine-specific OpenCode OpenSpec skill documentation contracts.
+plan_profile="$(cat "$ROOT/config/opencode/agents/boss-plan.md")"
+apply_profile="$(cat "$ROOT/config/opencode/agents/boss-apply.md")"
+check_contains "oc profile plan: explore spelling" "/openspec-explore" "$plan_profile"
+check_contains "oc profile plan: propose spelling" "/openspec-propose" "$plan_profile"
+check_not_contains "oc profile plan: no legacy opsx" "/opsx-" "$plan_profile"
+check_contains "oc profile apply: apply spelling" "/openspec-apply-change" "$apply_profile"
+check_not_contains "oc profile apply: no legacy opsx" "/opsx-" "$apply_profile"
+skill_oc="$(cat "$ROOT/boss/SKILL.md")"
+check_contains "oc skill: table row uses installed skills" \
+  '| OpenCode | `/openspec-explore` | `/openspec-propose` | `/openspec-apply-change {change}` |' "$skill_oc"
+check_not_contains "oc skill: no legacy opsx-explore" '/opsx-explore' "$skill_oc"
+check_not_contains "oc skill: no legacy opsx-apply" '/opsx-apply' "$skill_oc"
+readme_oc="$(cat "$ROOT/README.md")"
+check_contains "oc docs: README table row uses installed skills" \
+  '| OpenCode | `/openspec-explore` | `/openspec-propose` | `/openspec-apply-change {change}` |' "$readme_oc"
+check_not_contains "oc docs: README no legacy OpenCode row" '| OpenCode | `/opsx-' "$readme_oc"
+check_contains "oc docs: README runner example uses installed apply skill" \
+  'apply = "/openspec-apply-change {change}"' "$readme_oc"
+check_not_contains "oc docs: README no legacy OpenCode apply example" \
+  '/opsx-apply {change}' "$readme_oc"
+check_contains "oc docs: README doctor mentions OpenCode template warning" \
+  "OpenCode template that does not mention" "$readme_oc"
+check_contains "oc docs: README doctor warning is read-only" "read-only warning" "$readme_oc"
+
 finish_case

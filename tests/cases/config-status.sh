@@ -178,6 +178,9 @@ check_contains "init: template has claude runner" 'kind = "claude"' "$(cat "$P_I
 check_contains "init: template has opencode runner" 'kind = "opencode"' "$(cat "$P_INIT/boss.toml")"
 check_contains "init: claude apply uses installed skill name" 'apply = "/openspec-apply-change {change}"' "$(cat "$P_INIT/boss.toml")"
 check_not_contains "init: no legacy claude apply default" '/opsx:apply' "$(cat "$P_INIT/boss.toml")"
+init_oc_apply="$(awk '/^\[runners\.opencode\]$/{f=1;next} /^\[/{f=0} f && /^apply = /{print; exit}' "$P_INIT/boss.toml")"
+check_eq "init: opencode apply uses installed skill name" 'apply = "/openspec-apply-change {change}"' "$init_oc_apply"
+check_not_contains "init: no legacy opencode apply default" '/opsx-apply' "$(cat "$P_INIT/boss.toml")"
 check_eq "init: generated config validates" "plan=codex apply=opencode review=claude boss=opencode" \
   "$(run_boss config-json --project "$P_INIT" | jq -r '"plan=\(.roles.plan) apply=\(.roles.apply) review=\(.roles.review) boss=\(.roles.boss)"')"
 check_contains "init: no global boss.toml path in template" "# This file is operator-owned" "$(cat "$P_INIT/boss.toml")"
@@ -236,6 +239,66 @@ check_eq "claude doctor default: ok" "ok" "$(printf '%s' "$doc_cl_default" | jq 
 check_contains "claude doctor default: fallback template" "apply template: /openspec-apply-change {change}" \
   "$(printf '%s' "$doc_cl_default" | jq -r '.checks[] | select(.id=="claude_apply_spelling:claude") | .hint')"
 check_eq "claude doctor default: config byte-identical" "$h_cl_default" "$(sha256sum "$P_CLDOC/boss.toml" | cut -d' ' -f1)"
+# OpenCode apply template spelling doctor checks: advisory, read-only.
+P_OCDOC="$TMP/proj-opencode-doctor"
+make_project "$P_OCDOC"
+oc_apply_edit() {
+  local line="${1:-}"
+  awk -v line="$line" '
+    /^\[/ { in_oc = ($0 == "[runners.opencode]") }
+    in_oc && /^apply = / { if (line != "") print line; next }
+    { print }
+  ' "$P_OCDOC/boss.toml" >"$P_OCDOC/boss.toml.tmp" && mv "$P_OCDOC/boss.toml.tmp" "$P_OCDOC/boss.toml"
+}
+for oc_legacy in "/opsx-apply {change}" "/opsx:apply {change}"; do
+  oc_apply_edit "apply = \"$oc_legacy\""
+  h_oc_legacy="$(sha256sum "$P_OCDOC/boss.toml" | cut -d' ' -f1)"
+  doc_oc_legacy="$(run_boss doctor --project "$P_OCDOC" --json)"
+  check_eq "opencode doctor legacy ($oc_legacy): warning" "warn" \
+    "$(printf '%s' "$doc_oc_legacy" | jq -r '.checks[] | select(.id=="opencode_apply_spelling:opencode") | .status')"
+  oc_legacy_hint="$(printf '%s' "$doc_oc_legacy" | jq -r '.checks[] | select(.id=="opencode_apply_spelling:opencode") | .hint')"
+  check_contains "opencode doctor legacy ($oc_legacy): names runner" "opencode" "$oc_legacy_hint"
+  check_contains "opencode doctor legacy ($oc_legacy): names template" "$oc_legacy" "$oc_legacy_hint"
+  check_contains "opencode doctor legacy ($oc_legacy): names expected command" "/openspec-apply-change {change}" "$oc_legacy_hint"
+  check_contains "opencode doctor legacy ($oc_legacy): read-only hint" "changed no file" "$oc_legacy_hint"
+  check_eq "opencode doctor legacy ($oc_legacy): advisory not fail" "advisory" \
+    "$(printf '%s' "$doc_oc_legacy" | jq -r 'if .status == "fail" then "fail" else "advisory" end')"
+  check_eq "opencode doctor legacy ($oc_legacy): no changed files" "false" \
+    "$(printf '%s' "$doc_oc_legacy" | jq -r '.changed_files')"
+  check_eq "opencode doctor legacy ($oc_legacy): config byte-identical" "$h_oc_legacy" \
+    "$(sha256sum "$P_OCDOC/boss.toml" | cut -d' ' -f1)"
+done
+oc_apply_edit 'apply = "/openspec-apply-change {change}"'
+h_oc_valid="$(sha256sum "$P_OCDOC/boss.toml" | cut -d' ' -f1)"
+doc_oc_valid="$(run_boss doctor --project "$P_OCDOC" --json)"
+check_eq "opencode doctor valid: ok" "ok" \
+  "$(printf '%s' "$doc_oc_valid" | jq -r '.checks[] | select(.id=="opencode_apply_spelling:opencode") | .status')"
+check_contains "opencode doctor valid: reports template" "apply template: /openspec-apply-change {change}" \
+  "$(printf '%s' "$doc_oc_valid" | jq -r '.checks[] | select(.id=="opencode_apply_spelling:opencode") | .hint')"
+check_eq "opencode doctor valid: config byte-identical" "$h_oc_valid" \
+  "$(sha256sum "$P_OCDOC/boss.toml" | cut -d' ' -f1)"
+oc_apply_edit 'apply = "custom-wrapper {change}"'
+h_oc_custom="$(sha256sum "$P_OCDOC/boss.toml" | cut -d' ' -f1)"
+doc_oc_custom="$(run_boss doctor --project "$P_OCDOC" --json)"
+check_eq "opencode doctor custom: warning" "warn" \
+  "$(printf '%s' "$doc_oc_custom" | jq -r '.checks[] | select(.id=="opencode_apply_spelling:opencode") | .status')"
+oc_custom_hint="$(printf '%s' "$doc_oc_custom" | jq -r '.checks[] | select(.id=="opencode_apply_spelling:opencode") | .hint')"
+check_contains "opencode doctor custom: names runner" "opencode" "$oc_custom_hint"
+check_contains "opencode doctor custom: names template" "custom-wrapper {change}" "$oc_custom_hint"
+check_contains "opencode doctor custom: names expected command" "/openspec-apply-change {change}" "$oc_custom_hint"
+check_eq "opencode doctor custom: advisory not fail" "advisory" \
+  "$(printf '%s' "$doc_oc_custom" | jq -r 'if .status == "fail" then "fail" else "advisory" end')"
+check_eq "opencode doctor custom: config byte-identical" "$h_oc_custom" \
+  "$(sha256sum "$P_OCDOC/boss.toml" | cut -d' ' -f1)"
+oc_apply_edit ""
+h_oc_default="$(sha256sum "$P_OCDOC/boss.toml" | cut -d' ' -f1)"
+doc_oc_default="$(run_boss doctor --project "$P_OCDOC" --json)"
+check_eq "opencode doctor default: ok" "ok" \
+  "$(printf '%s' "$doc_oc_default" | jq -r '.checks[] | select(.id=="opencode_apply_spelling:opencode") | .status')"
+check_contains "opencode doctor default: fallback template" "apply template: /openspec-apply-change {change}" \
+  "$(printf '%s' "$doc_oc_default" | jq -r '.checks[] | select(.id=="opencode_apply_spelling:opencode") | .hint')"
+check_eq "opencode doctor default: config byte-identical" "$h_oc_default" \
+  "$(sha256sum "$P_OCDOC/boss.toml" | cut -d' ' -f1)"
 P_PYTEST="$TMP/proj-pytest"
 mkdir -p "$P_PYTEST/openspec"
 printf '[pytest]\n' >"$P_PYTEST/pytest.ini"

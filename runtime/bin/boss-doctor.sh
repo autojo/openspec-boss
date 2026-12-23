@@ -170,6 +170,22 @@ cmd_doctor() {
           doctor_add "claude_apply_spelling:${name}" ok "apply template: ${claude_apply}"
         fi
       fi
+      if [ "$rkind" = "opencode" ]; then
+        local opencode_apply opencode_legacy=0 opencode_has_skill=0
+        opencode_apply="$(printf '%s' "$cfg" | jq -r --arg n "$name" '.runners[$n].apply // empty')"
+        [ -n "$opencode_apply" ] || opencode_apply="$(apply_template_for opencode)"
+        case "$opencode_apply" in *"/opsx-"*|*"/opsx:"*) opencode_legacy=1 ;; esac
+        case "$opencode_apply" in *openspec-apply-change*) opencode_has_skill=1 ;; esac
+        if [ "$opencode_legacy" -eq 1 ] || [ "$opencode_has_skill" -eq 0 ]; then
+          if [ "$opencode_legacy" -eq 1 ]; then
+            doctor_add "opencode_apply_spelling:${name}" warn "OpenCode runner '${name}' apply template '${opencode_apply}' uses a legacy /opsx- or /opsx: spelling; expected /openspec-apply-change {change}; boss doctor changed no file"
+          else
+            doctor_add "opencode_apply_spelling:${name}" warn "OpenCode runner '${name}' apply template '${opencode_apply}' does not mention openspec-apply-change; expected /openspec-apply-change {change}; boss doctor changed no file"
+          fi
+        else
+          doctor_add "opencode_apply_spelling:${name}" ok "apply template: ${opencode_apply}"
+        fi
+      fi
     done < <(printf '%s' "$cfg" | jq -r '(.runners // {}) | to_entries[] | "\(.key)\t\(.value.kind // "")"')
 
     local quota_kind quota_eval quota_status quota_hint quota_kinds quota_cfg

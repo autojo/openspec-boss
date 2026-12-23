@@ -94,7 +94,7 @@ boss = "opencode-deepseek"
 kind = "opencode"
 model = "deepseek/deepseek-flash"
 effort = "max"
-apply = "/opsx-apply {change}"
+apply = "/openspec-apply-change {change}"
 
 [runners.codex]
 kind = "codex"
@@ -181,10 +181,12 @@ OpenSpec command spellings are engine-specific:
 | --- | --- | --- | --- |
 | Claude Code | `/openspec-explore` | `/openspec-propose` | `/openspec-apply-change {change}` |
 | Codex | `$openspec-explore` | `$openspec-propose` | `$openspec-apply-change {change}` |
-| OpenCode | `/opsx-explore` | `/opsx-propose` | `/opsx-apply {change}` |
+| OpenCode | `/openspec-explore` | `/openspec-propose` | `/openspec-apply-change {change}` |
 
-Claude Code uses its installed `/openspec-*` skill names; a legacy `/opsx:`
-apply template is reported by `boss doctor` as a read-only warning.
+Claude Code and OpenCode use their installed `/openspec-*` skill names; a
+legacy `/opsx:` apply template on Claude Code or a legacy `/opsx-`/`/opsx:`
+apply template (or an OpenCode template that does not mention
+`openspec-apply-change`) is reported by `boss doctor` as a read-only warning.
 
 ### Subscription quota monitoring
 

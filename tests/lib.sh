@@ -703,7 +703,7 @@ $roles
 kind = "opencode"
 model = "deepseek/deepseek-flash"
 effort = "max"
-apply = "/opsx-apply {change}"
+apply = "/openspec-apply-change {change}"
 
 [runners.codex]
 kind = "codex"

@@ -116,8 +116,9 @@ check_contains "claude plan: propose spelling" '/openspec-propose c1' "$claude_p
 check_not_contains "claude plan: no legacy explore spelling" '/opsx:explore' "$claude_plan_prompt"
 opencode_plan="$(run_boss plan start c1 --project "$P_WORK" --runner opencode)"
 opencode_plan_prompt="$(printf '%s' "$opencode_plan" | jq -r '.prompt')"
-check_contains "opencode plan: explore spelling" '/opsx-explore c1' "$opencode_plan_prompt"
-check_contains "opencode plan: propose spelling" '/opsx-propose c1' "$opencode_plan_prompt"
+check_contains "opencode plan: explore spelling" '/openspec-explore c1' "$opencode_plan_prompt"
+check_contains "opencode plan: propose spelling" '/openspec-propose c1' "$opencode_plan_prompt"
+check_not_contains "opencode plan: no legacy explore spelling" '/opsx-explore' "$opencode_plan_prompt"
 claude_explore="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; explore_prompt_for claude "spell-cl"' _ "$ROOT")"
 check_contains "claude explore: explore spelling" '/openspec-explore spell-cl' "$claude_explore"
 check_contains "claude explore: propose spelling" '/openspec-propose spell-cl' "$claude_explore"
@@ -125,20 +126,20 @@ codex_explore="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; explore_prompt_for cod
 check_contains "codex explore: explore spelling" '$openspec-explore spell-cx' "$codex_explore"
 check_contains "codex explore: propose spelling" '$openspec-propose spell-cx' "$codex_explore"
 opencode_explore="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; explore_prompt_for opencode "spell-oc"' _ "$ROOT")"
-check_contains "opencode explore: explore spelling" '/opsx-explore spell-oc' "$opencode_explore"
-check_contains "opencode explore: propose spelling" '/opsx-propose spell-oc' "$opencode_explore"
+check_contains "opencode explore: explore spelling" '/openspec-explore spell-oc' "$opencode_explore"
+check_contains "opencode explore: propose spelling" '/openspec-propose spell-oc' "$opencode_explore"
 claude_template="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; apply_template_for claude' _ "$ROOT")"
 check_eq "claude template: default apply" '/openspec-apply-change {change}' "$claude_template"
 codex_template="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; apply_template_for codex' _ "$ROOT")"
 check_eq "codex template: default apply unchanged" '$openspec-apply-change {change}' "$codex_template"
 opencode_template="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; apply_template_for opencode' _ "$ROOT")"
-check_eq "opencode template: default apply unchanged" '/opsx-apply {change}' "$opencode_template"
+check_eq "opencode template: default apply" '/openspec-apply-change {change}' "$opencode_template"
 claude_cmd_apply="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; engine_command claude apply' _ "$ROOT")"
 check_eq "claude command: apply template from table" '/openspec-apply-change {change}' "$claude_cmd_apply"
 codex_cmd_apply="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; engine_command codex apply' _ "$ROOT")"
 check_eq "codex command: apply template from table" '$openspec-apply-change {change}' "$codex_cmd_apply"
 opencode_cmd_apply="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; engine_command opencode apply' _ "$ROOT")"
-check_eq "opencode command: apply template unchanged" '/opsx-apply {change}' "$opencode_cmd_apply"
+check_eq "opencode command: apply template from table" '/openspec-apply-change {change}' "$opencode_cmd_apply"
 opencode_cmd_archive="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; engine_command opencode archive' _ "$ROOT")"
 check_eq "opencode command: arbitrary fallback unchanged" '/opsx-archive' "$opencode_cmd_archive"
 for wrong_prompt in "/opsx:explore c1" "/opsx:propose c1" "/opsx-apply c1" "/opsx-explore c1" "/opsx-propose c1"; do
@@ -164,6 +165,30 @@ check_eq "claude plan: correct propose-first rejected" "1" "$rc"
 check_contains "claude plan: propose-first token" "plan_prompt_propose" "$err"
 check_eq "claude plan: propose-first no worker" "0" \
   "$(wc -l <"$STUB/claude-plan-propose-first.log" | tr -d ' ')"
+for wrong_prompt in "/opsx:explore c1" "/opsx:propose c1" "/opsx-apply c1" "/opsx-explore c1" "/opsx-propose c1"; do
+  : >"$STUB/opencode-plan-wrong.log"
+  err="$(HERDR_AGENT_START_LOG="$STUB/opencode-plan-wrong.log" run_boss_fail plan start c1 --project "$P_WORK" --runner opencode --prompt "$wrong_prompt")"; rc=$?
+  check_eq "opencode plan: wrong spelling rejected ($wrong_prompt)" "1" "$rc"
+  check_contains "opencode plan: wrong spelling token ($wrong_prompt)" "plan_prompt_engine" "$err"
+  check_contains "opencode plan: wrong spelling expected ($wrong_prompt)" '/openspec-explore' "$err"
+  check_eq "opencode plan: no worker started ($wrong_prompt)" "0" \
+    "$(wc -l <"$STUB/opencode-plan-wrong.log" | tr -d ' ')"
+done
+for wrong_body in "/openspec-explore c1 /opsx:apply extra" "/openspec-explore c1 /opsx-propose extra"; do
+  : >"$STUB/opencode-plan-wrong-body.log"
+  err="$(HERDR_AGENT_START_LOG="$STUB/opencode-plan-wrong-body.log" run_boss_fail plan start c1 --project "$P_WORK" --runner opencode --prompt "$wrong_body")"; rc=$?
+  check_eq "opencode plan: embedded legacy rejected ($wrong_body)" "1" "$rc"
+  check_contains "opencode plan: embedded legacy token ($wrong_body)" "plan_prompt_engine" "$err"
+  check_contains "opencode plan: embedded legacy expected ($wrong_body)" '/openspec-explore' "$err"
+  check_eq "opencode plan: embedded legacy no worker ($wrong_body)" "0" \
+    "$(wc -l <"$STUB/opencode-plan-wrong-body.log" | tr -d ' ')"
+done
+: >"$STUB/opencode-plan-propose-first.log"
+err="$(HERDR_AGENT_START_LOG="$STUB/opencode-plan-propose-first.log" run_boss_fail plan start c1 --project "$P_WORK" --runner opencode --prompt "/openspec-propose c1")"; rc=$?
+check_eq "opencode plan: propose-first rejected" "1" "$rc"
+check_contains "opencode plan: propose-first token" "plan_prompt_propose" "$err"
+check_eq "opencode plan: propose-first no worker" "0" \
+  "$(wc -l <"$STUB/opencode-plan-propose-first.log" | tr -d ' ')"
 # Codex plan prompt spelling gate.
 plan_out="$(run_boss plan start c1 --project "$P_WORK")"
 plan_prompt="$(printf '%s' "$plan_out" | jq -r '.prompt')"
@@ -367,7 +392,7 @@ apply = "opencode"
 boss = "opencode"
 [runners.opencode]
 kind = "opencode"
-apply = "/opsx-apply {change}"
+apply = "/openspec-apply-change {change}"
 [tests]
 command = "echo 1 passed, 0 failed"
 timeout_s = 5

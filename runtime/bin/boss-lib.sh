@@ -744,9 +744,9 @@ engine_openspec_spelling() {
       ;;
     opencode)
       case "$name" in
-        explore) printf '/opsx-explore\n' ;;
-        propose) printf '/opsx-propose\n' ;;
-        apply) printf '/opsx-apply {change}\n' ;;
+        explore) printf '/openspec-explore\n' ;;
+        propose) printf '/openspec-propose\n' ;;
+        apply) printf '/openspec-apply-change {change}\n' ;;
         *) return 1 ;;
       esac
       ;;
@@ -1541,7 +1541,6 @@ plan_prompt_for() {
   explore="$(engine_command "$kind" explore)" || return 1
   propose="$(engine_command "$kind" propose)" || return 1
   case "$kind" in
-    opencode) other="/opsx:explore" ;;
     claude) other="/opsx:explore" ;;
     codex) other="" ;;
   esac
@@ -1577,6 +1576,20 @@ plan_prompt_for() {
             ;;
         esac
         ;;
+      opencode)
+        case "$token" in
+          "$explore")
+            body="${body#"$explore"}"
+            body="$(printf '%s' "$body" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            ;;
+          "$propose")
+            die_json "plan_prompt_propose" "the plan prompt begins with propose; the exploration must come first ($explore $scope)"
+            ;;
+          /opsx:*|/opsx-*)
+            die_json "plan_prompt_engine" "the plan prompt begins with $token but this runner uses $explore; start with $explore"
+            ;;
+        esac
+        ;;
       *)
         case "$token" in
           "$explore")
@@ -1595,10 +1608,14 @@ plan_prompt_for() {
         esac
         ;;
     esac
-    if [ "$kind" = "claude" ]; then
+    if [ "$kind" = "claude" ] || [ "$kind" = "opencode" ]; then
       case "$body" in
         *"/opsx:"*|*"/opsx-"*)
-          die_json "plan_prompt_engine" "the plan prompt uses a legacy /opsx spelling for Claude; start with $explore and use $propose"
+          if [ "$kind" = "opencode" ]; then
+            die_json "plan_prompt_engine" "the plan prompt uses a legacy /opsx spelling for OpenCode; start with $explore and use $propose"
+          else
+            die_json "plan_prompt_engine" "the plan prompt uses a legacy /opsx spelling for Claude; start with $explore and use $propose"
+          fi
           ;;
       esac
     fi
@@ -1607,7 +1624,7 @@ plan_prompt_for() {
         die_json "plan_prompt_propose" "the plan prompt carries propose in the operator context; keep workflow commands out of the question"
         ;;
     esac
-    if [ "$kind" = "claude" ]; then
+    if [ "$kind" = "claude" ] || [ "$kind" = "opencode" ]; then
       case "$body" in
         *"$propose"*)
           die_json "plan_prompt_propose" "the plan prompt carries propose in the operator context; keep workflow commands out of the question"
@@ -5104,13 +5121,13 @@ test_output_tail() {
 test_executed_count() {
   local log="$1" count
   [ -f "$log" ] || return 0
-  count="$(sed -n 's/^Ran \([0-9][0-9]*\) tests\?.*/\1/p' "$log" 2>/dev/null | tail -n 1)"
+  count="$(sed -n 's/^Ran \([0-9][0-9]*\) tests*.*/\1/p' "$log" 2>/dev/null | tail -n 1)"
   if [ -n "$count" ]; then printf '%s' "$count"; return 0; fi
   count="$(sed -n 's/^1\.\.\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$log" 2>/dev/null | tail -n 1)"
   if [ -n "$count" ]; then printf '%s' "$count"; return 0; fi
   count="$(grep -Eo '[0-9]+ (tests? )?passed' "$log" 2>/dev/null | grep -Eo '^[0-9]+' | tail -n 1)"
   if [ -n "$count" ]; then printf '%s' "$count"; return 0; fi
-  count="$(sed -n 's/^#\?[[:space:]]*tests[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "$log" 2>/dev/null | tail -n 1)"
+  count="$(sed -n 's/^#*[[:space:]]*tests[[:space:]]\{1,\}\([0-9][0-9]*\).*/\1/p' "$log" 2>/dev/null | tail -n 1)"
   if [ -n "$count" ]; then printf '%s' "$count"; return 0; fi
   count="$(sed -n 's/^Tests:[[:space:]]*\([0-9][0-9]*\) passed.*/\1/p' "$log" 2>/dev/null | tail -n 1)"
   if [ -n "$count" ]; then printf '%s' "$count"; return 0; fi
