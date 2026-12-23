@@ -22,7 +22,7 @@ check_eq "two: normal transitions request journal absent" "0" "$(grep -c 'operat
 # 13. Removed surfaces, single skill, specs and wrappers.
 err="$(run_boss_fail mission status x 2>&1)"
 check_contains "removed: mission command" "command_removed" "$err"
-for cmd in mission job finish park retarget retrigger interrupt inbox reconcile wait recover claim; do
+for cmd in mission job finish park retarget retrigger interrupt reconcile wait recover claim; do
   err="$(run_boss_fail "$cmd" x 2>&1)"
   check_contains "removed $cmd fails cleanly" "command_removed" "$err"
 done
@@ -58,7 +58,7 @@ check_eq "skill: metadata version parsed" "true" "$([ -n "$skill_version" ] && e
 check_eq "skill: metadata version matches BOSS_VERSION" "$boss_version" "$skill_version"
 check_contains "skill: metadata version in CHANGELOG" "## $boss_version" "$(cat "$ROOT/CHANGELOG.md")"
 help_text="$(run_boss --help 2>&1)"
-for documented in run stop resume status request answer queue journal doctor test review session; do
+for documented in run stop resume status request answer queue journal doctor test review start attach inbox ask summary; do
   check_contains "skill/help: $documented documented" "boss $documented" "$help_text"
 done
 if [ -d "$ROOT/openspec/changes/boss-autonomous-loop" ]; then

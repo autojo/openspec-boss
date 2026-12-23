@@ -52,8 +52,8 @@ check_eq "or lifecycle: continue resume outcome" "tests_failed" "$(printf '%s' "
 check_eq "or lifecycle: continue resume new id" "true" "$([ -n "$lc_id2" ] && [ "$lc_id2" != "$lc_id1" ] && echo true || echo false)"
 check_eq "or lifecycle: continue skipped pre-fix gate" "3" "$(cat "$STUB/lc-gate-count")"
 check_eq "or lifecycle: continue last_request id" "$lc_id1" "$(jq -r '.last_request.id' "$P_LC_T/.boss/state.json")"
-check_eq "or lifecycle: continue last_request answer" "continue|answer|consumed" "$(jq -r '"\(.last_request.answer.choice)|\(.last_request.answer.source)|\(.last_request.resolution)"' "$P_LC_T/.boss/state.json")"
-check_contains "or lifecycle: continue consumed journal" "operator request $lc_id1 consumed: choice=continue (source answer)" "$(cat "$P_LC_T/.boss/journal.md")"
+check_eq "or lifecycle: continue last_request answer" "continue|operator|consumed" "$(jq -r '"\(.last_request.answer.choice)|\(.last_request.answer.source)|\(.last_request.resolution)"' "$P_LC_T/.boss/state.json")"
+check_contains "or lifecycle: continue consumed journal" "operator request $lc_id1 consumed: choice=continue (source operator)" "$(cat "$P_LC_T/.boss/journal.md")"
 # Inspect clears the request, records it and stays paused without work.
 run_boss answer "$lc_id2" inspect --project "$P_LC_T" --json >/dev/null
 lc_gates_before_inspect="$(cat "$STUB/lc-gate-count")"
@@ -65,7 +65,7 @@ check_eq "or lifecycle: inspect stayed paused" "true" "$(jq -r '.paused' "$P_LC_
 check_eq "or lifecycle: inspect preserved pending_fix" "tests_failed" "$(jq -r '.pending_fix.kind' "$P_LC_T/.boss/state.json")"
 check_eq "or lifecycle: inspect no work gates" "$lc_gates_before_inspect" "$(cat "$STUB/lc-gate-count")"
 check_eq "or lifecycle: inspect no archive" "0" "$(printf '%s' "$out" | jq -r '.archived | length')"
-check_contains "or lifecycle: inspect consumed journal" "choice=inspect (source answer); outcome operator_inspect" "$(cat "$P_LC_T/.boss/journal.md")"
+check_contains "or lifecycle: inspect consumed journal" "choice=inspect (source operator); outcome operator_inspect" "$(cat "$P_LC_T/.boss/journal.md")"
 lc_after_inspect_hash="$(sha256sum "$P_LC_T/.boss/state.json" | cut -d' ' -f1)"
 err="$(run_boss_fail answer "$lc_id2" continue --project "$P_LC_T" --json 2>&1)"; rc=$?
 check_eq "or lifecycle: consumed id rejected without pending" "1" "$rc"
@@ -102,7 +102,7 @@ rm -f "$P_LC_RETRY/lc-retry.txt"
 run_boss answer "$lc_retry_id" retry --project "$P_LC_RETRY" --json >/dev/null
 out="$(run_boss resume --project "$P_LC_RETRY" --once --json)"
 check_eq "or lifecycle: answered retry finishes" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
-check_eq "or lifecycle: answered retry last_request" "retry|answer|consumed" "$(jq -r '"\(.last_request.answer.choice)|\(.last_request.answer.source)|\(.last_request.resolution)"' "$P_LC_RETRY/.boss/state.json")"
+check_eq "or lifecycle: answered retry last_request" "retry|operator|consumed" "$(jq -r '"\(.last_request.answer.choice)|\(.last_request.answer.source)|\(.last_request.resolution)"' "$P_LC_RETRY/.boss/state.json")"
 
 # Non-budget inspect stays paused and preserves the cause.
 P_LC_DI="$TMP/proj-lc-dirty-inspect"
@@ -135,7 +135,7 @@ lc_new_id2="$(jq -r '.pending_request.id // empty' "$P_LC_NEW/.boss/state.json")
 check_eq "or lifecycle: dirty guard after consume outcome" "dirty_workspace" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "or lifecycle: dirty guard after consume new request id" "true" "$([ -n "$lc_new_id2" ] && [ "$lc_new_id2" != "$lc_new_id1" ] && echo true || echo false)"
 check_eq "or lifecycle: dirty guard after consume kind" "dirty_workspace" "$(jq -r '.pending_request.kind' "$P_LC_NEW/.boss/state.json")"
-check_eq "or lifecycle: dirty guard after consume last_request" "$lc_new_id1|continue|answer" "$(jq -r '"\(.last_request.id)|\(.last_request.answer.choice)|\(.last_request.answer.source)"' "$P_LC_NEW/.boss/state.json")"
+check_eq "or lifecycle: dirty guard after consume last_request" "$lc_new_id1|continue|operator" "$(jq -r '"\(.last_request.id)|\(.last_request.answer.choice)|\(.last_request.answer.source)"' "$P_LC_NEW/.boss/state.json")"
 check_eq "or lifecycle: dirty guard after consume pending_fix kept" "tests_failed" "$(jq -r '.pending_fix.kind' "$P_LC_NEW/.boss/state.json")"
 check_eq "or lifecycle: dirty guard after consume no gate" "2" "$(cat "$STUB/lc-gate-count")"
 rm -f "$P_LC_NEW/lc-operator-dirty.txt"
@@ -144,7 +144,7 @@ out="$(run_boss resume --project "$P_LC_NEW" --once --json)"
 check_eq "or lifecycle: retry after dirty guard finishes" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "or lifecycle: retry after dirty guard archived" "1" "$(printf '%s' "$out" | jq -r '.archived | length')"
 check_eq "or lifecycle: retry after dirty guard cleared" "null" "$(jq -r '.pending_request // "null"' "$P_LC_NEW/.boss/state.json")"
-check_eq "or lifecycle: retry after dirty guard last_request" "$lc_new_id2|retry|answer|consumed" "$(jq -r '"\(.last_request.id)|\(.last_request.answer.choice)|\(.last_request.answer.source)|\(.last_request.resolution)"' "$P_LC_NEW/.boss/state.json")"
+check_eq "or lifecycle: retry after dirty guard last_request" "$lc_new_id2|retry|operator|consumed" "$(jq -r '"\(.last_request.id)|\(.last_request.answer.choice)|\(.last_request.answer.source)|\(.last_request.resolution)"' "$P_LC_NEW/.boss/state.json")"
 
 # Pending request and answer survive process restarts with the same id; a stale
 # answer id cannot match a newer request.
@@ -296,7 +296,7 @@ check_eq "or continue-extra: run json effective" "3" "$(printf '%s' "$out" | jq 
 check_eq "or continue-extra: run json override" "$ce_id1" "$(printf '%s' "$out" | jq -r '.budget_overrides.tests_failed.request_id')"
 ce_journal="$(cat "$P_CE/.boss/journal.md")"
 check_contains "or continue-extra: journal override set" "budget override set for tests_failed: base=1 extra=2 effective=3 source=continue-extra request=$ce_id1" "$ce_journal"
-check_contains "or continue-extra: journal consumed" "operator request $ce_id1 consumed: choice=continue-extra --extra-rounds 2 (source answer)" "$ce_journal"
+check_contains "or continue-extra: journal consumed" "operator request $ce_id1 consumed: choice=continue-extra --extra-rounds 2 (source operator)" "$ce_journal"
 check_eq "or continue-extra: config byte-identical" "$ce_cfg_hash" "$(sha256sum "$P_CE/boss.toml" | cut -d' ' -f1)"
 # continue clears the override and resets the window to configured base.
 run_boss answer "$ce_id2" continue --project "$P_CE" --json >/dev/null
@@ -332,7 +332,7 @@ check_eq "or continue-extra: state has no env override name" "0" "$(grep -c 'BOS
 # grants exactly the requested extra rounds.
 new_stub_state operator-review-extra
 P_CER="$TMP/proj-or-review-extra"
-make_project "$P_CER" $'[limits]\nmax_apply_fix_rounds = 3\nmax_review_rounds = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_CER" $'[limits]\nmax_apply_fix_rounds = 3\nmax_review_rounds = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_CER/boss.toml"
 mkdir -p "$STUB/claude-cer"
 printf '{"type":"assistant","sessionId":"ses-stub","message":{"model":"claude-opus-5-5"}}\n' >"$STUB/claude-cer/ses-stub.jsonl"
@@ -375,7 +375,7 @@ check_contains "or review extra: journal fresh continue clear" "budget override 
 # A clean review expires the review override.
 new_stub_state operator-review-clean
 P_CER2="$TMP/proj-or-review-clean"
-make_project "$P_CER2" $'[limits]\nmax_apply_fix_rounds = 3\nmax_review_rounds = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_CER2" $'[limits]\nmax_apply_fix_rounds = 3\nmax_review_rounds = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_CER2/boss.toml"
 mkdir -p "$STUB/claude-cer2"
 printf '{"type":"assistant","sessionId":"ses-stub","message":{"model":"claude-opus-5-5"}}\n' >"$STUB/claude-cer2/ses-stub.jsonl"

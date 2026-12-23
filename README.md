@@ -28,7 +28,7 @@ symlinks:
 - the runtime from `runtime/bin/` and `runtime/lib/` into `~/.local/bin`:
   `boss`, `boss-lib.sh`, `boss-apply.sh`, `boss-status.sh`, `boss-review.sh`,
   `boss-run.sh`, `boss-doctor.sh`, `boss-model.sh`, `boss-test.sh`,
-  `boss-request.sh`, `boss-supervisor.sh`, `boss-agent.sh`, `boss_model.py`,
+  `boss-request.sh`, `boss-supervisor.sh`, `boss-chat.sh`, `boss_model.py`,
   `boss_state.py`, `boss_quota.py` and `boss_process.py`;
 - the generated OpenCode/Claude command wrappers from `commands/`;
 - the OpenCode `boss-*` agent profiles;
@@ -64,8 +64,7 @@ project file is never modified during normal runs; `boss doctor` warns when
 
 The slim schema is:
 
-- `[roles]` — `plan`, `apply`, optional `review`, `boss` mapping to runner
-  names;
+- `[roles]` — `plan`, `apply` and optional `review` mapping to runner names;
 - `[runners.<name>]` — native runner definitions;
 - `[models."<id>"]` — minimal model/provider/vendor/billing metadata;
 - `[tests]` — `command` and optional `timeout_s` (and `suite_lock`);
@@ -73,9 +72,15 @@ The slim schema is:
   optional `[quota.claude]` / `[quota.codex]` overrides;
 - optional `[limits]` — resumable round budgets (`max_apply_fix_rounds`,
   default `3`; `max_review_rounds`, default `5`);
-- optional `[agent]` — runtime boss-agent policy and supervision controls
-  (`enabled`, `max_auto_retries`, `max_auto_extra_rounds`, `heartbeat_s`,
+- optional `[questions]` — what happens with unanswered questions and who
+  decides technical matters (`unanswered`, `deadline_min`,
+  `technical_decisions`);
+- optional `[chat]` — heartbeat interval and event notifier (`heartbeat_s`,
   `notify_command`).
+
+`roles.boss` and the `[agent]` table belonged to the removed boss agent. They
+are ignored, and `boss doctor` names them with a warning; the chat session that
+runs `boss start` is the boss.
 
 Old global-only tables (`[projects]`, `[profiles]`, `[agents]`, `[missions]`,
 top-level `default`, `[model_providers]`, and ACP fields such as `start =
@@ -88,7 +93,6 @@ A runner entry looks like this:
 plan = "codex"
 apply = "opencode-deepseek"
 review = "claude-review" # optional; omit to disable independent review
-boss = "opencode-deepseek"
 
 [runners.opencode-deepseek]
 kind = "opencode"
@@ -141,11 +145,13 @@ five_hour_stop_percent = 90
 max_apply_fix_rounds = 3
 max_review_rounds = 5
 
-# Optional runtime boss-agent policy (enabled by default only with roles.boss):
-# [agent]
-# enabled = true
-# max_auto_retries = 2
-# max_auto_extra_rounds = 2
+# Optional, these are the defaults:
+# [questions]
+# unanswered = "park"             # or "deadline": follow the recommendation
+# deadline_min = 60
+# technical_decisions = "boss"    # or "operator": ask me about everything
+#
+# [chat]
 # heartbeat_s = 600
 # notify_command = "notify-send boss"
 ```
@@ -267,7 +273,9 @@ request is shown in `.boss/journal.md`, `boss status` (text and JSON),
 readable stderr notice. Covered stop kinds are `tests_failed`,
 `review_findings`, `prompt_failed`, `worker_settle_unavailable`,
 `worker_settle_timeout`, `model_mismatch`, `dirty_workspace`, `snapshot_error`,
-`archive_failed`, `artifacts_missing` and `review_unverifiable`. Quota waits,
+`archive_failed`, `artifacts_missing`, `review_unverifiable`, `commit_failed`
+(a rejected commit, for example by a hook, with its output) and
+`worker_question`. Quota waits,
 operator stops, `no_next_change` and normal phase transitions create no
 request.
 
@@ -280,11 +288,12 @@ Budget requests (`tests_failed`, `review_findings`) offer:
 - `inspect` — clear the request and remain paused for inspection.
 
 Other actionable requests offer `retry` and `inspect`. Record a decision with
-`boss answer <id> <choice> [--extra-rounds <n>]`; it validates and stores the
-answer atomically without starting a run or changing `boss.toml`, and repeating
+`boss answer <id> <choice> [--extra-rounds <n>]`, with
+`--source operator` (the default) or `--source chat-boss --reason <text>` for a
+decision of the chat session; it validates and stores the answer atomically without starting a run or changing `boss.toml`, and repeating
 the same answer is idempotent. Named errors are `request_not_found`,
-`no_pending_request`, `invalid_request_choice`, `invalid_extra_rounds` and
-`request_already_answered`; rejected and conflicting answers leave state
+`no_pending_request`, `invalid_request_choice`, `invalid_extra_rounds`,
+`reason_required`, `operator_decision_required` and `request_already_answered`; rejected and conflicting answers leave state
 unchanged.
 
 An explicit `boss resume` consumes the recorded answer (or records the stop's
@@ -374,32 +383,84 @@ in state (`artifact_guard`), the journal, status output and the
 `artifacts_missing` operator request context; complete prewritten changes
 still skip exploration.
 
-### Agent policy, events and heartbeats
+### The chat session as boss
 
-The chat-facing `boss` skill always waits for the operator's own decision and
-never answers a request itself. The runtime's configured boss-agent policy is
-the only autonomous exception: when `roles.boss` is configured and the optional
-`[agent]` table is not disabled, the supervisor may invoke that runner with the
-event JSON, current status, journal excerpt, pending request and remaining caps.
-Every autonomous decision is recorded with `source = "boss-agent"`, its reason,
-evidence and remaining cap in state and journal, and the supervisor consumes
-the recorded answer exactly like an operator answer.
+The chat session in which the operator runs `boss start` is the boss. It needs
+no second agent and stays free for conversation while workers run.
 
-`[agent]` keys are operator-owned and validated like the rest of `boss.toml`:
+- `boss start` binds the calling Herdr pane to the project and starts
+  `boss supervise` in its own Herdr tab, or connects to the running one.
+- `boss attach` binds a new session, for example after the old one was closed,
+  and prints all unhandled messages and open questions.
+- Outside Herdr, or in a pane without an agent, both commands work without a
+  push target: messages stay readable with `boss inbox`.
+
+If the bound session is closed, the current worker step finishes, no further
+phase or change starts, and one Herdr notification names the project. The loop
+continues after `boss attach`. A project without a bound session, for example
+with a plain `boss supervise`, is not held back.
+
+**Inbox.** The runtime writes durable messages to `.boss/inbox.jsonl`:
+`worker_question`, `decision_needed`, `standstill`, `change_finished`,
+`run_failed` and `queue_empty`. `boss inbox` prints the unhandled ones, `boss inbox --all` all,
+`boss inbox --wait` returns as soon as one exists, and
+`boss inbox --ack <message-id>` marks one as handled. How a message wakes the
+session depends on the harness:
+
+| Harness | Delivery |
+| --- | --- |
+| Claude Code, OpenCode | The session runs `boss inbox --wait` in the background; the finished command wakes it |
+| Codex | The runtime queues one combined prompt with `codex queue` when the session is idle |
+| Other, or delivery fails | The message stays in the inbox and Herdr shows a notification |
+
+Boss never types into the bound pane, so text the operator is typing stays
+untouched.
+
+**Worker questions.** Workers raise questions with `boss ask`, a category,
+options and a recommendation, and then end their turn. The answer goes back
+into the same worker session; no second worker starts.
+
+| Category | Meaning | `--source chat-boss` allowed |
+| --- | --- | --- |
+| `technical` | How something is built | Yes, unless `technical_decisions = "operator"` |
+| `product` | What users see, scope, priorities | Yes, when goal or specs answer it; same exception |
+| `irreversible` | Data loss, publishing, money, secrets | Never |
+
+`boss answer <question-id> <option number or text>` records the answer with
+its source. `chat-boss` needs `--reason`. The source is a guard against
+mistakes, not a proof of who answered.
+
+`[questions]` sets the project rule:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `true` only when `roles.boss` is configured | Explicit `false` disables all autonomous answers while keeping the operator-request flow |
-| `max_auto_retries` | `2` | Autonomous retries per change and error kind |
-| `max_auto_extra_rounds` | `2` | Autonomous extra-round allowance per budget window occurrence |
-| `heartbeat_s` | `600` | Positive active-turn heartbeat slot interval in seconds |
-| `notify_command` | none | Optional operator notifier command run once per newly appended meaningful event |
+| `unanswered` | `"park"` | `"park"` lets other work go on; `"deadline"` follows the recommendation after `deadline_min` |
+| `deadline_min` | `60` | Minutes until the deadline applies |
+| `technical_decisions` | `"boss"` | `"operator"` leaves every decision to the operator |
 
-Unknown keys, invalid types, negative retry or extra-round limits and
-non-positive heartbeat intervals fail with `invalid_agent_config` without
-changing project state. Counters live under `.boss/state.json` (`agent_policy`)
-and reset for a new change, archive, or the end of a budget window; status and
-run JSON expose `agent` configuration plus `agent_policy` remaining caps.
+With `park`, a change that waits for the operator is committed on its
+`boss/<change>` branch when other work is ready, and that work starts. After
+the answer the parked change continues before other queued work, and the
+parking commit is undone so that it does not appear in the final history. The
+commit runs all hooks; if a hook rejects it, the change is not parked and the
+loop waits for the answer. The session has a short time to answer from goal or
+specs before parking (`BOSS_PARK_GRACE_S`, default 120 s).
+
+With `deadline`, an overdue product question is answered with its
+recommendation, source `deadline`. Irreversible questions and questions without
+a recommendation are never answered this way; their change is parked.
+
+`[chat]` holds `heartbeat_s` (default `600`) and the optional `notify_command`,
+see “Events and heartbeats”. Unknown keys or invalid values fail with
+`invalid_questions_config` or `invalid_chat_config`.
+
+**Causes and summaries.** A stop names its real cause, for example an open
+permission dialog of the harness, with the harness error, the last worker
+output and a remedy where one is known. For each finished change the runtime
+stores what was implemented, commits, tests, review rounds, open notes and all
+decisions with their source. `boss summary <change>` prints it.
+
+### Events and heartbeats
 
 Meaningful loop transitions append one durable JSON object per transition to
 `.boss/events.jsonl` with `id`, `at`, `type`, `source`, `change`, `phase`,
@@ -407,7 +468,7 @@ Meaningful loop transitions append one durable JSON object per transition to
 `change-started`, `exploration-skipped`, `exploration-complete`,
 `apply-settled`, `test-gate-passed`, `test-gate-failed`, `review-clean`,
 `review-findings`, `change-archived`, `request-created`, `request-answered`,
-`agent-decision`, `turn-heartbeat`, `model-mismatch`, `quota-wait`,
+`question-answered`, `turn-heartbeat`, `model-mismatch`, `quota-wait`,
 `quota-resume`, `supervisor-stopped`, `supervisor-failed` and `queue-drained`.
 Repeated polling and restarts deduplicate events by transition identity.
 
@@ -415,7 +476,7 @@ Repeated polling and restarts deduplicate events by transition identity.
 `boss events [--tail <n>] [--project <path>] [--json] [--ack]` show the latest
 event, a bounded recent feed and the unread count against the
 `.boss/events.seen` cursor. `boss events --ack` advances the cursor to the
-latest event; status views are read-only. If `[agent] notify_command` is set,
+latest event; status views are read-only. If `[chat] notify_command` is set,
 the runtime runs it once per new event with the event JSON on stdin and
 `BOSS_EVENT_ID`, `BOSS_EVENT_TYPE`, `BOSS_PROJECT`, `BOSS_EVENT_CHANGE`,
 `BOSS_EVENT_PHASE`, `BOSS_EVENT_OUTCOME` and `BOSS_EVENT_REQUEST_ID` in the
@@ -425,47 +486,12 @@ a missing, failing or hanging notifier logs one journal warning and is not
 retried on polling.
 
 While an active change/worker turn is running, the supervisor/run loop emits at
-most one deduplicated `turn-heartbeat` per `[agent] heartbeat_s` slot with
+most one deduplicated `turn-heartbeat` per `[chat] heartbeat_s` slot with
 phase, elapsed time, state/journal activity, test-log size and tail, suite-lock
 holder and worker/session evidence. Heartbeats stay quiet while idle, paused,
 waiting for an operator request or waiting for quota; slots are keyed by
-change, phase and slot so a restart does not duplicate them. Heartbeats flow
-through the same notifier and serialized boss-agent wakeup path, letting the
-boss agent inspect long or stalled turns and respond with `none`/`inspect` to
-keep waiting before the settle timeout.
-
-`boss agent handle <event-id>` (also available as `boss process <event-id>`)
-is the serialized handler. It reuses a `roles.boss` worker tab, asks the agent
-to write one decision contract JSON object to
-`.boss/agent-decision-<event-id>.json` with shape
-`{"request_id":"...","action":"retry|continue|continue-extra|inspect|none","extra_rounds":0,"reason":"...","evidence":["..."]}`,
-then validates the action, current request, reason, evidence and caps before
-recording anything. Runtime evidence rules are enforced, not just prompted:
-
-- `artifacts_missing` allows `retry` only when the change artifacts are now
-  complete, artifact files were written after the pause, or a worker is still
-  active; otherwise the operator request stays pending.
-- `prompt_failed`, `worker_settle_unavailable`, `worker_settle_timeout` and
-  `review_unverifiable` allow one bounded retry per occurrence only after
-  worker/session quiet or readable evidence, within `max_auto_retries`.
-- Budget requests (`tests_failed`, `review_findings`) allow `continue` (fresh
-  configured window, grants no extra rounds and consumes no extra-round
-  allowance) or `continue-extra` within the remaining `max_auto_extra_rounds`
-  for the current budget window; `continue-extra` needs positive
-  `extra_rounds` within the remaining allowance.
-- `model_mismatch`, `dirty_workspace`, `archive_failed`, unclear evidence,
-  exhausted caps and destructive cases are never answered autonomously; the
-  existing operator request stays pending.
-
-The handler never edits `boss.toml`, limits or model pins and never bypasses
-the test, review or model gate. Unavailable, failed, timed-out, invalid or
-busy agent turns fall back once to the existing unanswered operator request
-without duplicate retries; the failure is journaled once and the event stays
-visible in status, `boss events` and the optional notifier. Concurrent
-decision events are serialized so only one boss-agent turn runs per project.
-The supervisor runs the boss-agent turn as a bounded background job and polls
-it, so active-turn heartbeats, `boss stop` handling and child supervision stay
-responsive while an agent turn is in progress.
+change, phase and slot so a restart does not duplicate them. Heartbeats go to
+the feed and the notifier; they create no inbox message and start no agent.
 
 ### Supervised queue runs
 
@@ -495,8 +521,8 @@ returns `stopping` when shutdown is in progress. Inspect `boss status` for the
 final supervisor state. A completed stop leaves the project paused and its
 active change inspectable. Status text/JSON expose the supervisor, PID, child,
 waiting request ID, retry count and last error. While a child runs, the
-supervisor also drives active-turn heartbeats and serialized boss-agent wakeups
-from the event feed. The journal and `.boss/supervisor.log` record supervisor
+supervisor also emits active-turn heartbeats, delivers inbox messages to the
+bound chat session and applies the question deadline. The journal and `.boss/supervisor.log` record supervisor
 transitions.
 
 `boss dispatch` is a one-shot manual apply start (`manual: true`,
@@ -549,7 +575,7 @@ boss queue set example-change --apply none
 status or roles, clears a role with `none`, and renders overrides in canonical
 `plan,apply,review` order. Role resolution uses precedence explicit CLI
 `--runner` > active change snapshot > queue entry override > `boss.toml`
-`[roles]` default; the `boss` role stays project-global. At change start the
+`[roles]` default. At change start the
 runtime validates every override against `[runners]` before creating a branch,
 tab or worker and snapshots the validated overrides into
 `.boss/state.json` (`change_runners`). Later phases and resumes keep using that
@@ -563,8 +589,8 @@ Runtime state, ignored through `.gitignore`:
   verification, last test result, last review result, quota state/wait
   (`waiting_quota`), last result, operator request state (`pending_request`,
   `last_request`, `request_seq`), per-occurrence budget overrides
-  (`budget_overrides`), autonomous decision counters/wakeups (`agent_policy`)
-  and pending fix/resume dispatch. Crash-recoverable: a
+  (`budget_overrides`), worker questions and their answers (`questions`),
+  parked changes (`parked`) and pending fix/resume dispatch. Crash-recoverable: a
   restart reads it and resumes the same active change at its recorded phase
   instead of starting a duplicate, including a persisted quota wait and an
   open operator request.
@@ -573,6 +599,9 @@ Runtime state, ignored through `.gitignore`:
 - `.boss/events.jsonl` — durable deduplicated transition and heartbeat event
   feed; `.boss/events.seen` — unread read-cursor advanced by
   `boss events --ack`.
+- `.boss/chat.json` — the bound chat session; `.boss/inbox.jsonl` — its messages
+  with delivery and acknowledgement state.
+- `.boss/summaries/<change>.json` — facts of each finished change.
 - `.boss/run.lock` — project-scoped run lock; a second boss process driving the
   same project fails with `run_locked`.
 
@@ -581,16 +610,20 @@ Runtime state, ignored through `.gitignore`:
 ```text
 boss init [--project <path>]
 boss config-json [--project <path>]
+boss start [--project <path>] [--json]
+boss attach [--project <path>] [--json]
+boss inbox [--all|--wait] [--project <path>] [--json]
+boss inbox --ack <message-id>... [--project <path>] [--json]
+boss ask "<question>" --category technical|product|irreversible [--option <text>]... [--recommend <option number or text>] [--change <change>] [--project <path>] [--json]
+boss summary <change> [--project <path>] [--json]
 boss run [--project <path>] [--runner <name>] [--once] [--max-changes <n>] [--json]
 boss stop [--project <path>] [--json]
 boss resume [--project <path>] [--runner <name>] [--json]
 boss status [--project <path>] [--json]
 boss events [--tail <n>] [--project <path>] [--json] [--ack]
-boss agent handle <event-id> [--project <path>] [--json]
-boss process <event-id> [--project <path>] [--json]
 boss supervise [--project <path>]
 boss request [--project <path>] [--json]
-boss answer <id> <choice> [--extra-rounds <n>] [--project <path>] [--json]
+boss answer <id> <choice> [--extra-rounds <n>] [--source operator|chat-boss] [--reason <text>] [--project <path>] [--json]
 boss queue [list|next|add <change>|set <change>|remove <change>|run] [--project <path>] [--json]
 boss queue add <change> [--status pending|done|active] [--plan <runner>] [--apply <runner>] [--review <runner>]
 boss queue set <change> [--status pending|done|active] [--plan <runner|none>] [--apply <runner|none>] [--review <runner|none>]
@@ -598,7 +631,6 @@ boss goal [show|set <text>] [--project <path>] [--json]
 boss journal [--project <path>] [--json] [--tail <n>] [<text>]
 boss dispatch <change> [--project <path>] [--runner <name>] [--note <text>] [--no-wait]
 boss plan start <scope> [--project <path>] [--runner <name>] [--prompt <text>] [--json]
-boss session [--project <path>] [--runner <name>]
 boss review [start] <change> [--project <path>] [--runner <name>] [--json]
 boss test [<change>] [--project <path>] [--json]
 boss run-locked [--project <path>] [--json] -- <command...>
@@ -623,10 +655,9 @@ boundary. The branch, queue and state stay inspectable. `boss resume` (or a new
 `effective_runners`, `next_queue_runners`, `next_change`, `queue`, `goal`,
 `journal_tail`, `paused`, `pending_request`, `last_request`, `limits`,
 `effective_limits`, `budget_overrides`, `last_event`, `last_event_id`,
-`recent_events`, `unread_event_count`, `agent` and `agent_policy`.
-`agent_policy` carries the configured remaining caps and counters
-(`retries`, `retries_remaining`, `remaining_retries`, `extra_rounds_used`,
-`extra_rounds_remaining`, `remaining_extra_rounds`, `last_decision`).
+`recent_events`, `unread_event_count`, `chat`, `open_questions` and `parked`.
+`chat` shows the bound session, whether it is reachable and the number of
+unhandled messages.
 `effective_runners` maps `plan`,
 `apply` and `review` to `{runner, source}` with source `cli`, `queue-snapshot`,
 `queue` or `default`; `next_queue_runners` shows the next queued change's
@@ -648,8 +679,9 @@ the transition feed and `boss events --ack` advances the unread cursor.
 `quota wait: claude week 100% (threshold 97%) until ...`.
 
 Removed commands from the old multi-transport surface (`mission`, `job`,
-`finish`, `park`, `retarget`, `retrigger`, `interrupt`, `inbox`, `reconcile`,
-`wait`, `recover`, `claim`, `acp-event`) fail cleanly with `command_removed`.
+`finish`, `park`, `retarget`, `retrigger`, `interrupt`, `reconcile`, `wait`,
+`recover`, `claim`, `acp-event`) and from the removed boss agent (`agent`,
+`process`, `session`) fail cleanly with `command_removed`.
 `boss answer` now records an operator request decision.
 
 ## The serial change lifecycle
@@ -704,7 +736,7 @@ Review reports live under `reviews/<sha>-independent.json` and
 
 Codex CLI, Claude Code and OpenCode all run as native Herdr tabs started with
 `--kind codex`, `--kind claude` or `--kind opencode` and the project runner
-arguments. Every apply, review, plan and `boss session` start uses the same
+arguments. Every apply, review and plan start uses the same
 native tab path. There is no ACP transport or supervisor.
 
 Model verification happens after the first answer: the runtime reads the

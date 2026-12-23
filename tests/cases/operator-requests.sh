@@ -88,7 +88,7 @@ check_contains "or tests: help answer verb" "boss answer <id> <choice> [--extra-
 
 # Review budget request.
 P_OR_R="$TMP/proj-or-review"
-make_project "$P_OR_R" $'[limits]\nmax_apply_fix_rounds = 3\nmax_review_rounds = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_OR_R" $'[limits]\nmax_apply_fix_rounds = 3\nmax_review_rounds = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OR_R/boss.toml"
 mkdir -p "$STUB/or-claude-req"
 printf '{"type":"assistant","sessionId":"ses-stub","message":{"model":"claude-opus-5-5"}}\n' >"$STUB/or-claude-req/ses-stub.jsonl"
@@ -105,7 +105,7 @@ check_eq "or review: pending fix kind" "review_findings" "$(jq -r '.pending_fix.
 
 # Prompt failure request.
 P_OR_P="$TMP/proj-or-prompt-failed"
-make_project "$P_OR_P" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OR_P" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OR_P/boss.toml"
 seed_change "$P_OR_P" "or-prompt"
 git -C "$P_OR_P" add openspec/changes/or-prompt
@@ -122,7 +122,7 @@ check_contains "or prompt: retry description" "prompt delivery or harness failur
 
 # Worker settle unavailable request (OpenCode session unresolved).
 P_OR_U="$TMP/proj-or-settle-unavailable"
-make_project "$P_OR_U" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OR_U" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OR_U/boss.toml"
 printf -- '- [ ] or-unres — pending\n' >"$P_OR_U/openspec/queue.md"
 out="$(BOSS_OPENCODE_SESSION_WAIT_MS=0 OPENCODE_STUB_SESSION_WAIT_MARKER=1 \
@@ -137,7 +137,7 @@ check_eq "or settle unavailable: no prompt delivered" "0" "$(grep -c '^agent pro
 
 # Worker settle timeout request (OpenCode session stays busy past the timeout).
 P_OR_WT="$TMP/proj-or-settle-timeout"
-make_project "$P_OR_WT" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OR_WT" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OR_WT/boss.toml"
 printf -- '- [ ] or-wt — pending\n' >"$P_OR_WT/openspec/queue.md"
 cat >"$STUB/or-busy-api.sh" <<EOF
@@ -165,7 +165,7 @@ check_eq "or settle timeout: context" "worker_settle_timeout|explore" "$(printf 
 # Stalled Codex prompt with a session model switch (the low-quota nudge case).
 new_stub_state codex-prompt-drift
 P_CD="$TMP/proj-codex-prompt-drift"
-make_project "$P_CD" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "codex"\nboss = "opencode"'
+make_project "$P_CD" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "codex"'
 seed_change "$P_CD" "drift-review"
 git -C "$P_CD" add openspec/changes/drift-review
 git -C "$P_CD" commit -qm "seed drift-review"
@@ -196,7 +196,7 @@ check_contains "codex drift: journal names declared/actual" "model changed from 
 # Stalled Codex prompt with a matching model stays prompt_failed.
 new_stub_state codex-prompt-nodrift
 P_CN="$TMP/proj-codex-prompt-nodrift"
-make_project "$P_CN" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "codex"\nboss = "opencode"'
+make_project "$P_CN" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "codex"'
 seed_change "$P_CN" "nodrift-review"
 git -C "$P_CN" add openspec/changes/nodrift-review
 git -C "$P_CN" commit -qm "seed nodrift-review"
@@ -218,7 +218,7 @@ check_not_contains "codex no-drift: no model mismatch" "model_mismatch" "$(cat "
 # Stalled Codex prompt with an unreadable session record stays prompt_failed.
 new_stub_state codex-prompt-unverifiable
 P_CU="$TMP/proj-codex-prompt-unverifiable"
-make_project "$P_CU" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "codex"\nboss = "opencode"'
+make_project "$P_CU" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "codex"'
 seed_change "$P_CU" "unverifiable-review"
 git -C "$P_CU" add openspec/changes/unverifiable-review
 git -C "$P_CU" commit -qm "seed unverifiable-review"
@@ -235,7 +235,7 @@ check_not_contains "codex unverifiable: no model mismatch" "model_mismatch" "$(c
 
 # Model mismatch request.
 P_OR_MM="$TMP/proj-or-model-mismatch"
-make_project "$P_OR_MM" "" $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OR_MM" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OR_MM/boss.toml"
 printf -- '- [ ] or-mm — pending\n' >"$P_OR_MM/openspec/queue.md"
 mkdir -p "$STUB/codex-or/2026/12/18"
@@ -316,7 +316,7 @@ check_contains "or artifacts: retry description" "missing change artifacts" "$(p
 
 # Review unverifiable request.
 P_OR_RU="$TMP/proj-or-review-unverifiable"
-make_project "$P_OR_RU" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_OR_RU" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OR_RU/boss.toml"
 mkdir -p "$STUB/or-claude-ru"
 printf '{"type":"assistant","sessionId":"ses-stub","message":{"model":"claude-opus-5-5"}}\n' >"$STUB/or-claude-ru/ses-stub.jsonl"
@@ -376,6 +376,8 @@ for spec in \
   "extra-zero:$ans_id continue-extra --extra-rounds 0:invalid_extra_rounds" \
   "extra-negative:$ans_id continue-extra --extra-rounds -2:invalid_extra_rounds" \
   "extra-alpha:$ans_id continue-extra --extra-rounds abc:invalid_extra_rounds" \
+  "reason-missing:$ans_id continue --source chat-boss:reason_required" \
+  "source-deadline:$ans_id continue --source deadline:invalid_answer_source" \
   "extra-float:$ans_id continue-extra --extra-rounds 1.5:invalid_extra_rounds"; do
   label="${spec%%:*}"; rest="${spec#*:}"; args="${rest%%:*}"; token="${rest##*:}"
   # shellcheck disable=SC2086
@@ -387,7 +389,7 @@ done
 ans_out="$(run_boss answer "$ans_id" continue --project "$P_ANS" --json)"
 check_eq "or answer: valid continue status" "answered" "$(printf '%s' "$ans_out" | jq -r '.status')"
 check_eq "or answer: valid choice" "continue" "$(printf '%s' "$ans_out" | jq -r '.choice')"
-check_eq "or answer: source answer" "answer" "$(printf '%s' "$ans_out" | jq -r '.source')"
+check_eq "or answer: source operator" "operator" "$(printf '%s' "$ans_out" | jq -r '.source')"
 check_eq "or answer: not already answered" "false" "$(printf '%s' "$ans_out" | jq -r '.already_answered')"
 check_eq "or answer: stored status answered" "answered" "$(jq -r '.pending_request.status' "$P_ANS/.boss/state.json")"
 check_eq "or answer: state answer choice" "continue" "$(jq -r '.pending_request.answer.choice' "$P_ANS/.boss/state.json")"
@@ -410,7 +412,7 @@ err="$(run_boss_fail answer "$ans_id" continue --extra-rounds 1 --project "$P_AN
 check_eq "or answer: conflicting extra rejected" "1" "$rc"
 check_contains "or answer: conflicting extra token" "request_already_answered" "$err"
 check_eq "or answer: conflicting extra state unchanged" "$ans_hash2" "$(sha256sum "$P_ANS/.boss/state.json" | cut -d' ' -f1)"
-check_contains "or answer: journal answered line" "operator request $ans_id answered: choice=continue source=answer" "$(cat "$P_ANS/.boss/journal.md")"
+check_contains "or answer: journal answered line" "operator request $ans_id answered: choice=continue source=operator" "$(cat "$P_ANS/.boss/journal.md")"
 
 # Answer extra validation and recording only (override applied on resume).
 P_ANS_X="$TMP/proj-ans-extra"

@@ -45,6 +45,26 @@ check_contains "queue skill: direct queue command" 'boss queue run --json' "$ski
 check_contains "queue skill: reports status tab" "Herdr status tab" "$skill_sup"
 check_contains "queue wrapper: reports existing run or tab error" "actual run state" "$(cat "$ROOT/commands/opencode/boss-queue.md")"
 check_contains "sup skill: foreground command" "boss supervise --project <path>" "$skill_sup"
+check_contains "chat skill: start entry point" "Run \`boss start\` once" "$skill_sup"
+check_contains "chat skill: attach" "boss attach" "$skill_sup"
+check_contains "chat skill: background wait" "run \`boss inbox --wait\` as a background" "$skill_sup"
+check_contains "chat skill: never blocks the chat" "Never wait in the foreground" "$skill_sup"
+check_contains "chat skill: own decision with reason" "--source chat-boss --reason <why>" "$skill_sup"
+check_contains "chat skill: irreversible stays with the operator" "always ask the operator" "$skill_sup"
+check_contains "chat skill: own changes first" "Queued changes always run before changes derived" "$skill_sup"
+for chat_cmd in start attach inbox ask summary; do
+  check_contains "chat docs: README $chat_cmd command" "
+boss $chat_cmd " "$(cat "$ROOT/README.md")"
+  check_eq "chat wrapper: $chat_cmd" "present" \
+    "$([ -f "$ROOT/commands/opencode/boss-$chat_cmd.md" ] && [ -f "$ROOT/commands/claude/boss/$chat_cmd.md" ] && echo present || echo absent)"
+done
+for chat_key in unanswered deadline_min technical_decisions; do
+  check_contains "chat docs: README $chat_key" "| \`$chat_key\` |" "$(cat "$ROOT/README.md")"
+done
+for doc in README.md boss/SKILL.md; do
+  check_not_contains "chat docs: $doc has no boss agent command" "boss agent handle" "$(cat "$ROOT/$doc")"
+  check_not_contains "chat docs: $doc has no agent policy" "agent_policy" "$(cat "$ROOT/$doc")"
+done
 check_contains "sup skill: persistent Herdr tab" "persistent Herdr tab" "$skill_sup"
 check_contains "sup skill: automatic answer continuation" "automatically" "$skill_sup"
 check_contains "sup skill: stop both" "boss stop" "$skill_sup"

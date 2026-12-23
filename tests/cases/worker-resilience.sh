@@ -12,7 +12,7 @@ printf '{"data":{"id":"%s","model":{"id":"deepseek-flash","providerID":"deepseek
 EOF
 chmod +x "$STUB/oc-api-now.sh"
 P_FP="$TMP/proj-worker-fp"
-make_project "$P_FP" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_FP" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "sleep 2; echo 2 passed, 0 failed"|' "$P_FP/boss.toml"
 seed_change "$P_FP" "fp-one"
 git -C "$P_FP" add openspec/changes/fp-one
@@ -42,7 +42,7 @@ check_eq "worker fp: new fingerprint stored" "$fp_new" "$(jq -r '.workers.apply.
 
 # Missing-fingerprint legacy worker is restarted once.
 P_FP_OLD="$TMP/proj-worker-fp-legacy"
-make_project "$P_FP_OLD" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_FP_OLD" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "sleep 2; echo 2 passed, 0 failed"|' "$P_FP_OLD/boss.toml"
 seed_change "$P_FP_OLD" "fp-old"
 git -C "$P_FP_OLD" add openspec/changes/fp-old
@@ -68,7 +68,7 @@ check_eq "worker fp legacy: fresh tab created" "1" "$(grep -c '^tab create .*--l
 
 # Unchanged runner fingerprint reuses the live tab without tab create.
 P_FP_SAME="$TMP/proj-worker-fp-same"
-make_project "$P_FP_SAME" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_FP_SAME" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "sleep 2; echo 2 passed, 0 failed"|' "$P_FP_SAME/boss.toml"
 seed_change "$P_FP_SAME" "fp-same"
 git -C "$P_FP_SAME" add openspec/changes/fp-same
@@ -96,7 +96,7 @@ check_eq "worker fp same: fingerprint kept" "$fp_same" "$(jq -r '.workers.apply.
 # Worker startup readiness timeout retries once and prompts only the ready tab.
 new_stub_state worker-start-retry
 P_WS_OK="$TMP/proj-worker-start-retry"
-make_project "$P_WS_OK" "" $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_WS_OK" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_WS_OK/boss.toml"
 printf -- '- [ ] ws-ok — pending\n' >"$P_WS_OK/openspec/queue.md"
 out="$(HERDR_STUB_WAIT_FAIL_COUNT=1 HERDR_STUB_WAIT_COUNT_FILE="$STUB/ws-wait-count" \
@@ -110,7 +110,7 @@ check_contains "worker start retry: failed tab closed" "tab close tab-plan-ws-ok
 
 new_stub_state worker-start-all-fail
 P_WS_FAIL="$TMP/proj-worker-start-fail"
-make_project "$P_WS_FAIL" "" $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_WS_FAIL" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_WS_FAIL/boss.toml"
 printf -- '- [ ] ws-fail — pending\n' >"$P_WS_FAIL/openspec/queue.md"
 out="$(HERDR_STUB_WAIT_FAIL_COUNT=99 HERDR_STUB_WAIT_COUNT_FILE="$STUB/ws-fail-wait-count" \

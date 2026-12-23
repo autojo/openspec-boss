@@ -7,7 +7,7 @@
 # commit, archive, merge and branch cleanup.
 new_stub_state loop
 P_LOOP="$TMP/proj-loop"
-make_project "$P_LOOP" "" $'[roles]\nplan = "codex"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_LOOP" "" $'[roles]\nplan = "codex"\napply = "opencode"\nreview = "claude"'
 printf -- '- [ ] loop-change — pending\n' >"$P_LOOP/openspec/queue.md"
 LOOP_CAPTURE="$STUB/loop-review-capture"
 mkdir -p "$LOOP_CAPTURE"

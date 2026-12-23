@@ -5,21 +5,36 @@ The durable operator inputs live in the project:
   openspec/queue.md  visible ordered change queue
   openspec/goal.md   optional short goal
 
-This helper reads and edits those markdown files without touching any global
+The messages for the bound chat session live in .boss/inbox.jsonl, one JSON
+object per line, guarded by an OS lock on .boss/inbox.lock.
+
+This helper reads and edits those files without touching any global
 configuration or another project's files.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import sys
+import time
 
 
 QUEUE_HEADER = "# Change queue\n\n"
 ROLE_KEYS = ("plan", "apply", "review")
-VALID_STATUSES = ("pending", "active", "done")
+# "parked" marks a change that waits for an answer; it is never picked as next.
+VALID_STATUSES = ("pending", "active", "done", "parked")
+MESSAGE_KINDS = (
+    "worker_question",
+    "decision_needed",
+    "standstill",
+    "change_finished",
+    "run_failed",
+    "queue_empty",
+)
+INBOX_KEEP_HANDLED = 200
 
 # A trailing bracketed role block, either at end of line or immediately before
 # the closing pipe of a Markdown table row. Only a block whose contents parse
@@ -30,7 +45,7 @@ TRAILING_ROLE_BLOCK_RE = re.compile(
 )
 STATUS_WORD_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])"
-    r"(pending|in[- ]progress|running|started|active|archived|completed|complete|done)"
+    r"(pending|parked|in[- ]progress|running|started|active|archived|completed|complete|done)"
     r"(?![A-Za-z0-9_-])"
 )
 
@@ -96,6 +111,8 @@ def status_from_text(text: str) -> str | None:
         return "done"
     if word in ("active", "in-progress", "in progress", "running", "started"):
         return "active"
+    if word == "parked":
+        return "parked"
     return "pending"
 
 
@@ -340,7 +357,7 @@ def ensure_queue_header(lines: list[str]) -> list[str]:
 
 def invalid_status(status: str) -> int:
     sys.stderr.write(
-        f"boss_state.py: invalid status '{status}'; use pending, active or done\n"
+        f"boss_state.py: invalid status '{status}'; use pending, active, parked or done\n"
     )
     return 2
 
@@ -428,7 +445,7 @@ def cmd_queue_set(
         final_status = status if status_explicit else "pending"
         final_runners = runners
         box = "x" if final_status == "done" else " "
-        state = final_status if final_status in ("done", "active") else "pending"
+        state = final_status if final_status in ("done", "active", "parked") else "pending"
         lines.append(f"- [{box}] {change} — {state}{role_suffix(runners)}")
     write_lines(path, lines)
     result = {"change": change, "status": final_status, "updated": True}
@@ -526,9 +543,143 @@ def cmd_goal_derive(project: str) -> int:
     return 0
 
 
+class InboxLock:
+    """Exclusive lock around one read-modify-write of the message store."""
+
+    def __init__(self, project: str) -> None:
+        self.dir = os.path.join(project, ".boss")
+
+    def __enter__(self) -> "InboxLock":
+        os.makedirs(self.dir, exist_ok=True)
+        self.handle = open(os.path.join(self.dir, "inbox.lock"), "a+")
+        fcntl.flock(self.handle, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.handle.close()
+
+
+def inbox_path(project: str) -> str:
+    return os.path.join(project, ".boss", "inbox.jsonl")
+
+
+def inbox_read(project: str) -> list[dict]:
+    messages: list[dict] = []
+    for line in read_lines(inbox_path(project)):
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
+            messages.append(item)
+    return messages
+
+
+def inbox_write(project: str, messages: list[dict]) -> None:
+    handled = [m for m in messages if m.get("handled_at")]
+    drop = {m["id"] for m in handled[:-INBOX_KEEP_HANDLED]}
+    path = inbox_path(project)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        for message in messages:
+            if message["id"] not in drop:
+                handle.write(json.dumps(message, ensure_ascii=False) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def emit(value: object) -> int:
+    print(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
+def cmd_inbox_add(project: str, raw: str) -> int:
+    """Store one message unless its dedupe key is already known."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or data.get("kind") not in MESSAGE_KINDS:
+        sys.stderr.write("boss_state.py: invalid message; expected an object with a known kind\n")
+        return 2
+    key = data.get("dedupe_key") or None
+    with InboxLock(project):
+        messages = inbox_read(project)
+        for message in messages:
+            if key and message.get("dedupe_key") == key:
+                return emit(message | {"added": False})
+        seq = max((int(m.get("seq") or 0) for m in messages), default=0) + 1
+        message = {
+            "id": f"msg-{seq}-{int(time.time())}",
+            "seq": seq,
+            "at": now_iso(),
+            "kind": data["kind"],
+            "change": data.get("change") or None,
+            "text": str(data.get("text") or ""),
+            "action": str(data.get("action") or ""),
+            "request_id": data.get("request_id") or None,
+            "data": data.get("data") if isinstance(data.get("data"), dict) else {},
+            "dedupe_key": key,
+            "delivered_to": None,
+            "delivered_at": None,
+            "notified_at": None,
+            "handled_at": None,
+            "handled_by": None,
+        }
+        inbox_write(project, messages + [message])
+    return emit(message | {"added": True})
+
+
+def cmd_inbox_list(project: str, scope: str = "open") -> int:
+    messages = inbox_read(project)
+    if scope != "all":
+        messages = [m for m in messages if not m.get("handled_at")]
+    return emit(messages)
+
+
+def cmd_inbox_mark(project: str, action: str, value: str, ids: list[str]) -> int:
+    """Mark messages as delivered, notified or handled; print the changed ones.
+
+    For "handled-request" the ids are request ids instead of message ids.
+    """
+    wanted = set(ids)
+    changed: list[dict] = []
+    with InboxLock(project):
+        messages = inbox_read(project)
+        known = {m["id"] for m in messages}
+        for message in messages:
+            if action == "handled-request":
+                if message.get("request_id") not in wanted:
+                    continue
+            elif message["id"] not in wanted:
+                continue
+            if action == "delivered":
+                if message.get("delivered_to") == value:
+                    continue
+                message["delivered_to"] = value
+                message["delivered_at"] = now_iso()
+            elif action == "notified":
+                message["notified_at"] = now_iso()
+            else:
+                if message.get("handled_at"):
+                    continue
+                message["handled_at"] = now_iso()
+                message["handled_by"] = value
+            changed.append(message)
+        if changed:
+            inbox_write(project, messages)
+    unknown = [] if action == "handled-request" else sorted(wanted - known)
+    return emit({"changed": changed, "unknown": unknown})
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
-        sys.stderr.write("usage: boss_state.py <queue-list|queue-next|queue-add|queue-set|queue-remove|goal-get|goal-derive> <project> ...\n")
+        sys.stderr.write("usage: boss_state.py <queue-list|queue-next|queue-add|queue-set|queue-remove|goal-get|goal-derive|inbox-add|inbox-list|inbox-mark> <project> ...\n")
         return 2
     command = argv[1]
     project = argv[2] if len(argv) > 2 else ""
@@ -563,6 +714,12 @@ def main(argv: list[str]) -> int:
         return cmd_goal_get(project)
     if command == "goal-derive":
         return cmd_goal_derive(project)
+    if command == "inbox-add":
+        return cmd_inbox_add(project, argv[3] if len(argv) > 3 else "")
+    if command == "inbox-list":
+        return cmd_inbox_list(project, argv[3] if len(argv) > 3 else "open")
+    if command == "inbox-mark" and len(argv) > 4:
+        return cmd_inbox_mark(project, argv[3], argv[4], argv[5:])
     sys.stderr.write(f"boss_state.py: unknown command {command}\n")
     return 2
 

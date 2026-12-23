@@ -88,7 +88,12 @@ cmd_doctor() {
     else
       doctor_add review_runner ok "independent review is disabled (no review runner configured)"
     fi
-    doctor_add roles ok "plan=$(printf '%s' "$cfg" | jq -r '.roles.plan // "-"') apply=$(printf '%s' "$cfg" | jq -r '.roles.apply // "-"') review=$(printf '%s' "$cfg" | jq -r '.roles.review // .review.runner // "-"') boss=$(printf '%s' "$cfg" | jq -r '.roles.boss // "-"')"
+    doctor_add roles ok "plan=$(printf '%s' "$cfg" | jq -r '.roles.plan // "-"') apply=$(printf '%s' "$cfg" | jq -r '.roles.apply // "-"') review=$(printf '%s' "$cfg" | jq -r '.roles.review // .review.runner // "-"')"
+    local retired_key retired_hint
+    while IFS=$'\t' read -r retired_key retired_hint; do
+      [ -n "$retired_key" ] || continue
+      doctor_add "retired:$retired_key" warn "$retired_key in boss.toml is ignored since the boss agent was removed; $retired_hint; boss doctor changed no file"
+    done < <(config_retired_keys "$project")
     local limits_desc
     limits_desc="$(config_limits_json "$project" "$cfg" 2>/dev/null | jq -r '"max_apply_fix_rounds=\(.max_apply_fix_rounds); max_review_rounds=\(.max_review_rounds)"' 2>/dev/null || true)"
     [ -n "$limits_desc" ] || limits_desc="cannot resolve [limits] configuration"

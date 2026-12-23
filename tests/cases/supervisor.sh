@@ -174,6 +174,8 @@ fail_pid=$!
 wait_bounded "$fail_pid" 10; fail_rc=$?
 check_eq "supervisor retry: exits nonzero after cap" "1" "$fail_rc"
 check_eq "supervisor retry: failed state" "failed" "$(jq -r '.status' "$P_SUP_FAIL/.boss/supervisor.json")"
+check_eq "supervisor retry: one run_failed message" "1" \
+  "$(run_boss inbox --all --project "$P_SUP_FAIL" --json | jq '[.messages[] | select(.kind == "run_failed")] | length')"
 check_eq "supervisor retry: attempt count" "3" "$(jq -r '.retry_attempt' "$P_SUP_FAIL/.boss/supervisor.json")"
 check_eq "supervisor retry: last error recorded" "true" "$(jq -r '(.last_error // "") | length > 0' "$P_SUP_FAIL/.boss/supervisor.json")"
 check_eq "supervisor retry: three child attempts" "3" "$(grep -c 'supervisor child (run) exited code 1' "$P_SUP_FAIL/.boss/journal.md" || true)"

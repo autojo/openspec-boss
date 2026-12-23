@@ -10,6 +10,8 @@ unset BOSS_CONFIG BOSS_PROFILE BOSS_SUITE_LOCK BOSS_SUPERVISED BOSS_QUEUE_RUN_ID
   BOSS_QUEUE_START_ID BOSS_QUEUE_LAUNCH_ID BOSS_SUPERVISOR_STOP_BASELINE BOSS_EXPLICIT_RESUME \
   BOSS_CODEX_SETTLE_QUIET_MS BOSS_CODEX_SETTLE_POLL_MS BOSS_ARTIFACT_GUARD_TIMEOUT_MS \
   BOSS_ARTIFACT_GUARD_MAX_TIMEOUT_MS BOSS_ARTIFACT_GUARD_POLL_MS
+# The suite may itself run in an agent pane; no test may bind to that pane.
+unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID
 # Keep unrelated Codex settlement fixtures fast; specific tests override this.
 export BOSS_CODEX_SETTLE_QUIET_MS=300
 
@@ -658,6 +660,57 @@ printf '%s\n' "${CLAUDE_STUB_VERSION:-claude 1.0.0}"
 EOF
 chmod +x "$BIN/openspec" "$BIN/herdr" "$BIN/opencode" "$BIN/codex" "$BIN/claude"
 
+# install_chat_stubs -- extend herdr and codex by the bound chat session
+# "pane-chat". $CHAT/kind holds the harness, $CHAT/status the agent status;
+# without $CHAT/kind the pane does not exist. Notifications and queued Codex
+# prompts are logged to $CHAT/notifications and $CHAT/codex-queue.
+install_chat_stubs() {
+  CHAT="$TMP/chat"
+  export CHAT
+  mkdir -p "$CHAT"
+  : >"$CHAT/notifications"
+  : >"$CHAT/codex-queue"
+  mv "$BIN/herdr" "$BIN/herdr.base"
+  mv "$BIN/codex" "$BIN/codex.base"
+  cat >"$BIN/herdr" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-} ${2:-} ${3:-}" in
+  "agent get pane-chat")
+    printf '%s\n' "$*" >>"$HERDR_STUB_LOG"
+    if [ -f "$CHAT/herdr-error" ]; then
+      printf '{"error":{"code":"server_unavailable","message":"stub"}}\n'; exit 1
+    fi
+    if [ ! -f "$CHAT/kind" ]; then
+      printf '{"error":{"code":"agent_not_found","message":"no agent in pane-chat"}}\n'; exit 1
+    fi
+    kind="$(cat "$CHAT/kind")"
+    printf '{"result":{"agent":{"agent":"%s","pane_id":"pane-chat","workspace_id":"ws-1","tab_id":"tab-chat","agent_status":"%s","agent_session":{"agent":"%s","kind":"id","value":"%s"}}}}\n' \
+      "$kind" "$(cat "$CHAT/status" 2>/dev/null || printf idle)" "$kind" "$(cat "$CHAT/session" 2>/dev/null || printf ses-chat)"
+    exit 0
+    ;;
+  "notification show "*)
+    printf '%s\n' "$*" >>"$CHAT/notifications"
+    printf '{"result":{}}\n'
+    exit 0
+    ;;
+esac
+exec "$(dirname "$0")/herdr.base" "$@"
+EOF
+  cat >"$BIN/codex" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "queue" ]; then
+  [ ! -f "$CHAT/codex-fail" ] || { echo "queue unavailable" >&2; exit 1; }
+  printf '%s\n---QUEUED---\n' "$*" >>"$CHAT/codex-queue"
+  exit 0
+fi
+exec "$(dirname "$0")/codex.base" "$@"
+EOF
+  chmod +x "$BIN/herdr" "$BIN/codex"
+}
+# chat_session <kind> [<status>] / chat_close -- the stub chat session.
+chat_session() { printf '%s\n' "$1" >"$CHAT/kind"; printf '%s\n' "${2:-idle}" >"$CHAT/status"; }
+chat_close() { rm -f "$CHAT/kind"; }
+
 # Reset per-test stub state to fresh files under $TMP/run-...
 new_stub_state() {
   local name="$1"
@@ -693,8 +746,7 @@ write_config() {
   if [ -z "$roles" ]; then
     roles='[roles]
 plan = "opencode"
-apply = "opencode"
-boss = "opencode"'
+apply = "opencode"'
   fi
   cat >"$project/boss.toml" <<EOF
 $roles
@@ -924,7 +976,7 @@ runner_fp() {
 
 oc_paged_project() {
   local dir="$1" change="$2"
-  make_project "$dir" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+  make_project "$dir" "" $'[roles]\napply = "opencode"'
   sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$dir/boss.toml"
   seed_change "$dir" "$change"
   git -C "$dir" add "openspec/changes/$change"
@@ -934,7 +986,7 @@ oc_paged_project() {
 
 make_quota_doc_project() {
   P_QDOC="$TMP/proj-quota-doctor"
-  make_project "$P_QDOC" "" $'[roles]\nplan = "claude"\napply = "codex"\nboss = "opencode"'
+  make_project "$P_QDOC" "" $'[roles]\nplan = "claude"\napply = "codex"'
   sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QDOC/boss.toml"
 }
 

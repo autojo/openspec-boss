@@ -7,7 +7,7 @@
 # waiting, then starts that same queue item after reset.
 new_stub_state quota-queued
 P_QQ="$TMP/proj-quota-queued"
-make_project "$P_QQ" $'[quota]\npoll_s = 1' $'[roles]\nplan = "claude"\napply = "claude"\nboss = "opencode"'
+make_project "$P_QQ" $'[quota]\npoll_s = 1' $'[roles]\nplan = "claude"\napply = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QQ/boss.toml"
 printf -- '- [ ] quota-queued — pending\n' >"$P_QQ/openspec/queue.md"
 QQ_CODEX="$QSTUB/no-codex-queued"
@@ -76,7 +76,7 @@ check_contains "quota queued: resume journal" "quota resume: provider claude res
 # commit, waits for the short reset and re-prompts with the resume note.
 new_stub_state quota-active
 P_QA="$TMP/proj-quota-active"
-make_project "$P_QA" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"\nboss = "opencode"'
+make_project "$P_QA" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QA/boss.toml"
 printf -- '- [ ] quota-active — pending\n' >"$P_QA/openspec/queue.md"
 seed_quota_active_state "$P_QA" "quota-active" apply
@@ -140,7 +140,7 @@ check_eq "quota active: apply re-prompted after reset" "2" "$(grep -c '^apply$' 
 # inspectable, no test/fix/commit runs, and stopped output remains truthful.
 new_stub_state quota-stop
 P_QS="$TMP/proj-quota-stop"
-make_project "$P_QS" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"\nboss = "opencode"'
+make_project "$P_QS" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QS/boss.toml"
 printf -- '- [ ] quota-stop — pending\n' >"$P_QS/openspec/queue.md"
 seed_quota_active_state "$P_QS" "quota-stop" apply
@@ -215,7 +215,7 @@ check_eq "quota stop restart: same change archived" "quota-stop" "$(printf '%s' 
 # 15g. Manual dispatch start is gated without creating a branch, tab or worker.
 new_stub_state quota-manual
 P_QM="$TMP/proj-quota-manual"
-make_project "$P_QM" "" $'[roles]\napply = "claude"\nboss = "opencode"'
+make_project "$P_QM" "" $'[roles]\napply = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QM/boss.toml"
 seed_change "$P_QM" "q-manual"
 git -C "$P_QM" add openspec/changes/q-manual
@@ -251,7 +251,7 @@ check_not_contains "quota manual: retry text no wait line" "quota wait:" "$(quot
 # Manual plan and review starts clear a previous manual waiting state too.
 new_stub_state quota-manual-plan
 P_QMP="$TMP/proj-quota-manual-plan"
-make_project "$P_QMP" "" $'[roles]\nplan = "claude"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_QMP" "" $'[roles]\nplan = "claude"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QMP/boss.toml"
 QMP_CLAUDE="$QSTUB/manual-plan-claude.json"
 QNOW_MP="$(date +%s)"
@@ -270,7 +270,7 @@ check_eq "quota manual plan: tab started" "1" "$(grep -c '^tab create ' "$HERDR_
 
 new_stub_state quota-manual-review
 P_QMR="$TMP/proj-quota-manual-review"
-make_project "$P_QMR" "" $'[roles]\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_QMR" "" $'[roles]\napply = "opencode"\nreview = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QMR/boss.toml"
 QMR_CLAUDE="$QSTUB/manual-review-claude.json"
 QNOW_MR="$(date +%s)"
@@ -290,7 +290,7 @@ check_eq "quota manual review: retry status quota waiting false" "false" "$(quot
 # next boss run resumes the same queued position without duplicating work.
 new_stub_state quota-restart
 P_QK="$TMP/proj-quota-restart"
-make_project "$P_QK" $'[quota]\npoll_s = 1' $'[roles]\nplan = "claude"\napply = "claude"\nboss = "opencode"'
+make_project "$P_QK" $'[quota]\npoll_s = 1' $'[roles]\nplan = "claude"\napply = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QK/boss.toml"
 printf -- '- [ ] quota-first — pending\n- [ ] quota-second — pending\n' >"$P_QK/openspec/queue.md"
 seed_quota_active_state "$P_QK" "quota-first" apply
@@ -348,7 +348,7 @@ check_contains "quota restart: resume journal" "resumed change quota-first phase
 # 15i. Seeded status/run output fixture and unknown visibility.
 new_stub_state quota-seeded
 P_QSEED="$TMP/proj-quota-seeded"
-make_project "$P_QSEED" $'[quota]\npoll_s = 15' $'[roles]\napply = "claude"\nboss = "opencode"'
+make_project "$P_QSEED" $'[quota]\npoll_s = 15' $'[roles]\napply = "claude"'
 mkdir -p "$P_QSEED/.boss"
 QSEED_SRC="$TMP/boss-quota-seed-unused.json"
 jq -n --arg src "$QSEED_SRC" --arg at "$QOBS" --argjson r "$((QNOW + 7200))" --argjson r5 "$((QNOW + 3600))" '
@@ -405,7 +405,7 @@ check_contains "quota seeded text: provider" "quota claude: blocked (5h 41%, wee
 check_contains "quota seeded text: wait" "quota wait: claude week 98% (threshold 97%) until 2033-05-18T05:33:20Z" "$qseed_text"
 check_eq "quota seeded status: seed source not created" "absent" "$([ -e "$QSEED_SRC" ] && echo present || echo absent)"
 P_QUNK="$TMP/proj-quota-unknown-status"
-make_project "$P_QUNK" "" $'[roles]\napply = "claude"\nboss = "opencode"'
+make_project "$P_QUNK" "" $'[roles]\napply = "claude"'
 qunknown_out="$(quota_boss "$QSTUB/no-codex-missing" "$QSTUB/no-claude-missing" "" status --project "$P_QUNK" --json)"
 check_eq "quota unknown status: eligibility" "unknown" "$(printf '%s' "$qunknown_out" | jq -r '.quota.eligibility')"
 check_eq "quota unknown status: unknown flag" "true" "$(printf '%s' "$qunknown_out" | jq -r '.quota.unknown')"

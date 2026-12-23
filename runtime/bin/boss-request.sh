@@ -70,7 +70,7 @@ cmd_request() {
 
 cmd_answer() {
   local project_name="" json_only=0 arg project
-  local request_id="" choice="" extra_set=0 extra_rounds=""
+  local request_id="" choice="" extra_set=0 extra_rounds="" source="operator" reason="" qids
   local state pending pending_id last_id answered at answer_json updated req
   while [ $# -gt 0 ]; do
     arg="$1"; shift
@@ -82,6 +82,8 @@ cmd_answer() {
         extra_rounds="${1:-}"
         [ $# -gt 0 ] && shift
         ;;
+      --source) source="${1:-}"; [ $# -gt 0 ] && shift ;;
+      --reason) reason="$(one_line "${1:-}")"; [ $# -gt 0 ] && shift ;;
       -h|--help) usage ;;
       --*) usage_error "unknown option: $arg" ;;
       *)
@@ -96,10 +98,32 @@ cmd_answer() {
     esac
   done
   if [ -z "$request_id" ] || [ -z "$choice" ]; then
-    usage_error "usage: boss answer <request-id> <choice> [--extra-rounds <n>] [--project <path>] [--json]"
+    usage_error "usage: boss answer <id> <choice> [--extra-rounds <n>] [--source operator|chat-boss] [--reason <text>] [--project <path>] [--json]"
   fi
+  case "$source" in
+    operator|chat-boss) ;;
+    *) die_json "invalid_answer_source" "--source must be operator or chat-boss" "$(jq -nc --arg s "$source" '{source: $s}')" ;;
+  esac
   project="$(resolve_project "$project_name")"
   state="$(state_read_json "$project")"
+  # A question request, also of a parked change, is answered by question id.
+  qids="$(jq -r --arg id "$request_id" '
+    first((.pending_request, (.parked // [])[].request) | objects | select(.id == $id and .kind == "worker_question")
+      | [.context.questions[].id] | join(" ")) // empty' <<<"$state")"
+  case "$qids" in
+    "") ;;
+    *" "*) die_json "question_id_required" "request $request_id contains several questions; answer each by its id: $qids" \
+        "$(jq -nc --arg id "$request_id" --arg q "$qids" '{request_id: $id, question_ids: ($q | split(" "))}')" ;;
+    *) request_id="$qids" ;;
+  esac
+  case "$request_id" in
+    q-*)
+      [ "$extra_set" -eq 0 ] || die_json "invalid_request_choice" "--extra-rounds is not valid for a worker question" \
+        "$(jq -nc --arg id "$request_id" '{request_id: $id}')"
+      answer_question "$project" "$request_id" "$choice" "$source" "$reason" "$json_only"
+      return 0
+      ;;
+  esac
   pending="$(printf '%s' "$state" | jq -c '.pending_request // null' 2>/dev/null || printf 'null')"
   if [ -z "$pending" ] || [ "$pending" = "null" ]; then
     last_id="$(printf '%s' "$state" | jq -r '.last_request.id // empty' 2>/dev/null || true)"
@@ -133,10 +157,10 @@ cmd_answer() {
         --argjson req "$updated" \
         --argjson er "$(printf '%s' "$pending" | jq -c '.answer.extra_rounds // null')" '
         {project: $project, status: "answered", request_id: $id, choice: $c,
-         extra_rounds: $er, source: ($req.answer.source // "answer"),
+         extra_rounds: $er, source: ($req.answer.source // "operator"),
          already_answered: true, request: $req}'
     else
-      printf 'already answered: %s %s (source %s)\n' "$pending_id" "$stored_choice" "$(printf '%s' "$pending" | jq -r '.answer.source // "answer"')"
+      printf 'already answered: %s %s (source %s)\n' "$pending_id" "$stored_choice" "$(printf '%s' "$pending" | jq -r '.answer.source // "operator"')"
     fi
     return 0
   fi
@@ -170,32 +194,36 @@ cmd_answer() {
     fi
     extra_rounds=""
   fi
+  answer_authority_check "$project" "$pending_id" technical "$source" "$reason"
   at="$(now_iso)"
   if [ -n "$extra_rounds" ]; then
-    answer_json="$(jq -nc --arg c "$choice" --arg src "answer" --arg at "$at" --argjson er "$extra_rounds" \
-      '{choice: $c, extra_rounds: $er, source: $src, answered_at: $at}')"
+    answer_json="$(jq -nc --arg c "$choice" --arg src "$source" --arg r "$reason" --arg at "$at" --argjson er "$extra_rounds" \
+      '{choice: $c, extra_rounds: $er, source: $src, answered_at: $at} + (if $r == "" then {} else {reason: $r} end)')"
   else
-    answer_json="$(jq -nc --arg c "$choice" --arg src "answer" --arg at "$at" \
-      '{choice: $c, source: $src, answered_at: $at}')"
+    answer_json="$(jq -nc --arg c "$choice" --arg src "$source" --arg r "$reason" --arg at "$at" \
+      '{choice: $c, source: $src, answered_at: $at} + (if $r == "" then {} else {reason: $r} end)')"
   fi
   if ! state_update "$project" '
     .pending_request.status = "answered"
     | .pending_request.answer = $ans
+    | .decisions = ((.decisions // []) + [{change: .pending_request.change, id: .pending_request.id, category: "request",
+        question: .pending_request.reason, choice: $ans.choice, source: $ans.source, reason: ($ans.reason // null), at: $at}])
     | .updated_at = $at
   ' --argjson ans "$answer_json" --arg at "$at"; then
     die_json "state_write_failed" "could not record the answer for operator request $pending_id in $project"
   fi
   if [ -n "$extra_rounds" ]; then
-    journal_append "$project" "operator request $pending_id answered: choice=$choice --extra-rounds $extra_rounds source=answer; boss resume consumes the recorded answer"
+    journal_append "$project" "operator request $pending_id answered: choice=$choice --extra-rounds $extra_rounds source=$source${reason:+ reason=$reason}; boss resume consumes the recorded answer"
   else
-    journal_append "$project" "operator request $pending_id answered: choice=$choice source=answer; boss resume consumes the recorded answer"
+    journal_append "$project" "operator request $pending_id answered: choice=$choice source=$source${reason:+ reason=$reason}; boss resume consumes the recorded answer"
   fi
   event_emit "$project" "request-answered" "$(printf '%s' "$pending" | jq -r '.change // empty')" \
     "$(printf '%s' "$pending" | jq -r '.phase // empty')" "$choice" "$pending_id" \
-    "operator request $pending_id answered: choice=$choice source=answer" \
+    "operator request $pending_id answered: choice=$choice source=$source" \
     "$(jq -nc --arg kind "$(printf '%s' "$pending" | jq -r '.kind // empty')" --arg choice "$choice" \
-      --arg source "answer" --argjson extra "$(printf '%s' "$answer_json" | jq -c '.extra_rounds // null')" \
+      --arg source "$source" --argjson extra "$(printf '%s' "$answer_json" | jq -c '.extra_rounds // null')" \
       '{kind: $kind, choice: $choice, source: $source, extra_rounds: $extra}')" || true
+  inbox_py inbox-mark "$project" handled-request "$source" "$pending_id" >/dev/null || true
   state="$(state_read_json "$project")"
   updated="$(printf '%s' "$state" | jq -c '.pending_request // null')"
   if [ "$json_only" -eq 1 ]; then
@@ -203,7 +231,7 @@ cmd_answer() {
       --argjson req "$updated" \
       --argjson er "$(printf '%s' "$updated" | jq -c '.answer.extra_rounds // null')" '
       {project: $project, status: "answered", request_id: $id, choice: $c,
-       extra_rounds: $er, source: "answer", already_answered: false, request: $req}'
+       extra_rounds: $er, source: $req.answer.source, already_answered: false, request: $req}'
   else
     printf 'answered: %s %s%s (run boss resume --project %s to consume it)\n' \
       "$pending_id" "$choice" \

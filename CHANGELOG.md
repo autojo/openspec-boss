@@ -1,3 +1,26 @@
+## Unreleased
+
+- The chat session is the boss. `boss start` binds the calling Herdr session
+  and starts the supervisor, `boss attach` binds a new session. If the bound
+  session is closed, the current step finishes and nothing new starts until
+  `boss attach`.
+- Added a durable inbox (`boss inbox [--wait|--ack]`) for worker questions,
+  decisions, finished changes, failed runs and an empty queue. Claude Code and
+  OpenCode are woken by a background `boss inbox --wait`, Codex by
+  `codex queue`. Boss never types into the bound pane.
+- Workers raise questions with `boss ask`; `boss answer` takes `--source` and
+  `--reason` and continues the same worker session. Irreversible questions are
+  reserved for the operator.
+- Added `[questions]`: an unanswered change is parked on its branch while other
+  work goes on, or the recommendation is followed after a deadline.
+- Stops name their real cause and remedy. A rejected commit pauses with
+  `commit_failed` and the hook output. `boss summary <change>` shows what was
+  built, tested and decided.
+- Breaking: removed the runtime boss agent with `boss agent handle`,
+  `boss process` and `boss session`. `roles.boss` and `[agent]` are ignored
+  with a `boss doctor` warning; move `heartbeat_s` and `notify_command` to
+  `[chat]`.
+
 ## 2.14.0
 
 - Added the optional operator-owned `[agent]` configuration table with

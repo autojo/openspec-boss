@@ -6,27 +6,20 @@
 # 5. Native workers for all three harnesses and no ACP.
 new_stub_state workers
 P_WORK="$TMP/proj-workers"
-make_project "$P_WORK" "" $'[roles]\nplan = "codex"\napply = "opencode"\nreview = "claude"\nboss = "codex"'
+make_project "$P_WORK" "" $'[roles]\nplan = "codex"\napply = "opencode"\nreview = "claude"'
 seed_change "$P_WORK" "c1"
 git -C "$P_WORK" add openspec/changes/c1
 git -C "$P_WORK" commit -qm "seed c1"
-out="$(run_boss session --project "$P_WORK")"
-check_eq "workers: session codex kind" "codex" "$(printf '%s' "$out" | jq -r '.kind')"
-out="$(run_boss session --project "$P_WORK" --runner claude)"
-check_eq "workers: session claude kind" "claude" "$(printf '%s' "$out" | jq -r '.kind')"
-out="$(HERDR_AGENT_START_LOG="$STUB/start-oc-session.log" run_boss session --project "$P_WORK" --runner opencode)"
-check_eq "workers: session opencode kind" "opencode" "$(printf '%s' "$out" | jq -r '.kind')"
-oc_session_starts="$(cat "$STUB/start-oc-session.log")"
-check_contains "workers: session opencode --kind" "--kind opencode" "$oc_session_starts"
-check_contains "workers: session opencode mini subcommand" "mini --model deepseek/deepseek-flash#max" "$oc_session_starts"
-check_not_contains "workers: session opencode no unsupported --auto" "--auto" "$oc_session_starts"
+out="$(run_boss plan start c1 --project "$P_WORK" --runner claude)"
+check_eq "workers: plan claude kind" "claude" "$(printf '%s' "$out" | jq -r '.kind')"
 out="$(run_boss plan start c1 --project "$P_WORK")"
 check_eq "workers: plan codex kind" "codex" "$(printf '%s' "$out" | jq -r '.kind')"
 out="$(HERDR_AGENT_START_LOG="$STUB/start-oc-plan.log" run_boss plan start c1 --project "$P_WORK" --runner opencode)"
 check_eq "workers: plan opencode kind" "opencode" "$(printf '%s' "$out" | jq -r '.kind')"
 oc_plan_starts="$(cat "$STUB/start-oc-plan.log")"
 check_contains "workers: plan opencode --kind" "--kind opencode" "$oc_plan_starts"
-check_contains "workers: plan opencode exact effort" "--model deepseek/deepseek-flash#max" "$oc_plan_starts"
+check_contains "workers: plan opencode mini subcommand" "mini --model deepseek/deepseek-flash#max" "$oc_plan_starts"
+check_not_contains "workers: plan opencode no unsupported --auto" "--auto" "$oc_plan_starts"
 out="$(run_boss review start c1 --project "$P_WORK")"
 check_eq "workers: review claude kind" "claude" "$(printf '%s' "$out" | jq -r '.kind')"
 out="$(HERDR_AGENT_START_LOG="$STUB/start-oc-review.log" run_boss review start c1 --project "$P_WORK" --runner opencode)"
@@ -55,7 +48,7 @@ SAVE_STUB_KIND="$STUB"; SAVE_HERDR_LOG="$HERDR_STUB_LOG"; SAVE_HERDR_CWD="$HERDR
 SAVE_HERDR_ROUND="$HERDR_STUB_ROUND_DIR"; SAVE_HERDR_STARTS="$HERDR_AGENT_START_LOG"
 new_stub_state opencode-settle
 P_OC_SETTLE="$TMP/proj-opencode-settle"
-make_project "$P_OC_SETTLE" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_SETTLE" "" $'[roles]\napply = "opencode"'
 seed_change "$P_OC_SETTLE" "oc-settle"
 git -C "$P_OC_SETTLE" add openspec/changes/oc-settle
 git -C "$P_OC_SETTLE" commit -qm "seed oc-settle"
@@ -219,7 +212,7 @@ check_contains "codex doctor: unknown hint" "no codex integration (unknown)" "$(
 # Explicit sandbox / bypass precedence.
 sed -i '/^profile = "work"/a args = ["--sandbox", "workspace-write"]' "$P_WORK/boss.toml"
 : >"$STUB/starts-explicit.log"
-HERDR_AGENT_START_LOG="$STUB/starts-explicit.log" run_boss session --project "$P_WORK" --runner codex >/dev/null
+HERDR_AGENT_START_LOG="$STUB/starts-explicit.log" run_boss plan start c1 --project "$P_WORK" --runner codex >/dev/null
 explicit_starts="$(cat "$STUB/starts-explicit.log")"
 check_contains "codex explicit: sandbox kept" "--sandbox workspace-write" "$explicit_starts"
 check_not_contains "codex explicit: no default bypass" "--dangerously-bypass-approvals-and-sandbox" "$explicit_starts"
@@ -229,7 +222,7 @@ check_contains "codex doctor: explicit sandbox hint" "explicit sandbox/approval 
 # No duplicate bypass flag when args already carry it.
 sed -i 's|^args = \["--sandbox", "workspace-write"\]|args = ["--dangerously-bypass-approvals-and-sandbox"]|' "$P_WORK/boss.toml"
 : >"$STUB/starts-duplicate.log"
-HERDR_AGENT_START_LOG="$STUB/starts-duplicate.log" run_boss session --project "$P_WORK" --runner codex >/dev/null
+HERDR_AGENT_START_LOG="$STUB/starts-duplicate.log" run_boss plan start c1 --project "$P_WORK" --runner codex >/dev/null
 dup_starts="$(cat "$STUB/starts-duplicate.log")"
 check_eq "codex duplicate bypass: exactly once" "1" "$(printf '%s' "$dup_starts" | grep -o -- '--dangerously-bypass-approvals-and-sandbox' | wc -l | tr -d ' ')"
 # Explicit rate-limit nudge setting precedence for -c/--config spellings.
@@ -237,7 +230,7 @@ while IFS='|' read -r nudge_label nudge_args_json nudge_token; do
   [ -n "$nudge_label" ] || continue
   sed -i "s|^args = .*|args = $nudge_args_json|" "$P_WORK/boss.toml"
   : >"$STUB/starts-nudge.log"
-  HERDR_AGENT_START_LOG="$STUB/starts-nudge.log" run_boss session --project "$P_WORK" --runner codex >/dev/null
+  HERDR_AGENT_START_LOG="$STUB/starts-nudge.log" run_boss plan start c1 --project "$P_WORK" --runner codex >/dev/null
   nudge_starts="$(cat "$STUB/starts-nudge.log")"
   check_eq "codex nudge explicit: exactly once ($nudge_label)" "1" \
     "$(printf '%s' "$nudge_starts" | grep -o 'notice.hide_rate_limit_model_nudge' | wc -l | tr -d ' ')"
@@ -258,7 +251,9 @@ check_contains "codex doctor: missing CLI hint" "codex CLI on PATH" "$(printf '%
 check_eq "runtime: no ACP wrapper" "absent" "$([ -e "$ROOT/runtime/bin/boss-acp" ] && echo present || echo absent)"
 check_eq "runtime: no ACP python" "absent" "$([ -e "$ROOT/runtime/lib/boss_acp.py" ] && echo present || echo absent)"
 check_eq "runtime: no ACP process start" "0" "$(grep -R -l 'boss-acp\|boss_acp' "$ROOT/runtime/bin" "$ROOT/runtime/lib" 2>/dev/null | wc -l | tr -d ' ')"
-check_contains "removed acp-event command fails cleanly" "command_removed" "$(run_boss_fail acp-event x 2>&1)"
+for removed in acp-event agent process session; do
+  check_contains "removed $removed command fails cleanly" "command_removed" "$(run_boss_fail "$removed" x 2>&1)"
+done
 
 # 6. Model verification fixtures for all three harnesses.
 new_stub_state model
@@ -389,7 +384,6 @@ cat >"$P_UNPIN/boss.toml" <<'EOF'
 [roles]
 plan = "opencode"
 apply = "opencode"
-boss = "opencode"
 [runners.opencode]
 kind = "opencode"
 apply = "/openspec-apply-change {change}"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034  # sourced module: globals/functions are shared.
-# boss-apply -- native Herdr worker starts: dispatch, session and plan start.
+# boss-apply -- native Herdr worker starts: dispatch and plan start.
 # Contains only function definitions; nothing runs when this file is sourced.
 
 record_worker_state() {
@@ -40,10 +40,9 @@ record_worker_state() {
                  status: "pending", confirmed: null, source: null}}')"
   state_update "$project" '
     .workers = ((.workers // {}) + {($k): $w})
-    | (if $k == "boss" then .boss_worker = $w else .worker = $w end)
+    | .worker = $w
     | (if $k == "review" then .review_worker = $w
        elif $k == "plan" then .plan_worker = $w
-       elif $k == "boss" then .boss_worker = $w
        else . end)
     | .updated_at = $at
   ' --arg k "$key" --argjson w "$full_worker" --arg at "$(now_iso)"
@@ -87,10 +86,9 @@ ensure_role_worker() {
     # Reuse always updates the role record and points .worker at this role.
     state_update "$project" '
       .workers = ((.workers // {}) + {($k): ((.workers[$k] // {}) + $w)})
-      | (if $k == "boss" then .boss_worker = .workers[$k] else .worker = .workers[$k] end)
+      | .worker = .workers[$k]
       | (if $k == "review" then .review_worker = .workers[$k]
          elif $k == "plan" then .plan_worker = .workers[$k]
-         elif $k == "boss" then .boss_worker = .workers[$k]
          else . end)
       | .updated_at = $at
     ' --arg k "$key" --argjson w "$worker" --arg at "$(now_iso)"
@@ -100,32 +98,6 @@ ensure_role_worker() {
     worker="$(record_worker_state "$project" "$key" "$worker" "$runner" "$role")"
   fi
   printf '%s\n' "$worker"
-}
-
-cmd_session() {
-  local project_name="" runner_name="" arg project runner kind agent worker
-  while [ $# -gt 0 ]; do
-    arg="$1"; shift
-    case "$arg" in
-      --project) project_name="${1:-}"; shift ;;
-      --runner) runner_name="${1:-}"; shift ;;
-      -h|--help) usage ;;
-      --*) usage_error "unknown option: $arg" ;;
-      *) usage_error "unexpected argument: $arg" ;;
-    esac
-  done
-  project="$(resolve_project "$project_name")"
-  runner="$(resolve_role_runner "$project" boss "$runner_name")" || exit 1
-  kind="$(printf '%s' "$runner" | jq -r '.kind')"
-  agent="$(role_agent_name boss "$(basename "$project")")"
-  worker="$(exec 8>&-; start_worker_tab "$project" boss "$runner" "boss" "$agent" "$project")" || exit 1
-  jq -nc --arg project "$project" --arg status "started" \
-    --arg runner "$(printf '%s' "$runner" | jq -r '.name')" --arg kind "$kind" \
-    --argjson w "$worker" \
-    '{project: $project, workspace_id: $w.workspace_id, workspace: $w.workspace_id,
-      agent: $w.agent, runner: $runner, kind: $kind,
-      pane_id: $w.pane_id, tab_id: $w.tab_id, status: $status,
-      model: $w.model, effort: $w.effort}'
 }
 
 cmd_plan() {
@@ -279,17 +251,13 @@ cmd_dispatch() {
     | .started_at = $started
     | .phase_started_at = $started
     | .updated_at = $started
-    | .agent_policy = {change: $change, retries: {}, extra_rounds_used: {},
-        occurrence_retries: {}, wakeups: ((.agent_policy // {}).wakeups // {}),
-        last_decision: ((.agent_policy // {}).last_decision // null),
-        last_heartbeat: ((.agent_policy // {}).last_heartbeat // null)}
     | .next_change = null
     | .change_runners = $runners
-    | .workers = (if ((.workers // {}).boss // null) != null then {boss: .workers.boss} else {} end)
+    | .workers = {}
+    | .worker_turn = null
     | .worker = null
     | .review_worker = null
     | .plan_worker = null
-    | .boss_worker = (.boss_worker // (.workers.boss // null))
     | .apply_fix_rounds = 0
     | .review_window_shas = []
     | .budget_overrides = {}
@@ -391,6 +359,8 @@ run_exploration() {
   prompt="$(compose_explore_prompt "$kind" "$change")"
   resume_note="$(quota_resume_note_for "$project" "explore")"
   if [ -n "$resume_note" ]; then prompt="$prompt"$'\n'"$resume_note"; fi
+  prompt="$(question_answer_prompt "$project" "$change" explore "$prompt" "$runner" || printf '%s' "$prompt")"
+  worker_turn_note "$project" "$change" explore plan
   agent="$(role_agent_name plan "$change")"
   local prompt_start_ms wait_rc=0 session_source prompt_rc=0
   worker="$(exec 8>&-; ensure_role_worker "$project" plan plan "$runner" "plan-$(normalize_name "$change")" "$agent" "$project")" || exit 1

@@ -1,6 +1,6 @@
 ---
 name: boss
-description: Starts or reconnects to an autonomous OpenSpec queue run for the current project. Use when the operator asks to use Boss and work through the queue, or to inspect, stop or resume a Boss run.
+description: Makes this chat session the boss of an autonomous OpenSpec run in the current project. Use when the operator asks to use or start Boss, to work through the queue, to handle Boss messages or questions, or to inspect, steer, stop or resume a Boss run.
 allowed-tools: Bash(openspec:*), Bash(boss:*)
 license: MIT
 metadata:
@@ -9,21 +9,117 @@ metadata:
 
 # Boss – autonomous OpenSpec change loop
 
-## Work through the queue
+This session is the boss. The runtime runs the loop and the workers; it sends
+every decision and every result to this session. You decide technical matters,
+bring the operator the decisions that are theirs, and stay available for
+conversation the whole time.
 
-For “Nutze den Boss-Skill und arbeite die Queue ab” or an equivalent queue
-request, run `boss queue run --json` in the current project. Use `--project`
-when the operator names another project. Report the returned state, run ID and
-Herdr status tab. Use `boss status --json` for the active change, phase, live
-test or wait reason, and pending operator request. When Herdr is unavailable,
-report the status and the tab error from the runtime.
+## Start
 
-The command starts supervision or reconnects to the existing owner. The run
-continues after the initiating chat closes, processes changes serially and
-reports `queue_drained` with the completed count. Routine transitions proceed
-without asking for approval. Report a real blocker with its specific reason
-and next action. Use `boss stop` if asked to stop and distinguish `stopping`
-from a completed stop.
+Run `boss start` once in the current project, or with `--project <path>` when
+the operator names another one. It binds this session to the project and
+starts `boss supervise --project <path>` in its own persistent Herdr tab, or
+connects to a supervisor that is already running. Then tell the operator once
+that the loop continues by itself after answers, quota resets and newly queued
+work, and that messages arrive in this session. Do not trigger the loop again
+while the supervisor is healthy.
+
+- When the project already has a running boss and this is a new session, use
+  `boss attach`. It hands over all unhandled messages and open questions.
+- For “Nutze den Boss-Skill und arbeite die Queue ab” or an equivalent request
+  that is limited to the queue, run `boss attach` and then
+  `boss queue run --json`. It processes only queued changes, derives nothing
+  from the goal and ends with `queue_drained` and the completed count. Report
+  the returned state, run ID and Herdr status tab. When Herdr is unavailable,
+  report the status and the tab error from the runtime.
+
+If this session is closed, the running step finishes, nothing new starts, and
+the operator sees one Herdr notification. `boss attach` in a new session
+continues the work.
+
+## Receive messages
+
+`boss start` and `boss attach` print how messages reach this session:
+
+- **Claude Code and OpenCode** — run `boss inbox --wait` as a background
+  command. It ends as soon as a message exists, which wakes this session.
+  Start it again in the background after each wake.
+- **Codex** — messages are queued into this session as prompts. Do not run
+  `boss inbox --wait`.
+- **No push target** — the session does not run as an agent in a Herdr pane.
+  Read `boss inbox` whenever the operator writes, and say that messages cannot
+  wake this session.
+
+Never wait in the foreground, neither with `boss inbox --wait` nor with
+`boss run`, `sleep` or a polling loop. The operator must be able to talk to
+you at any time while workers run.
+
+Handle every message, then acknowledge it with `boss inbox --ack <id>`. A
+question counts as handled as soon as you have answered it or presented it to
+the operator; the acknowledgement does not answer it, and `boss status` keeps
+showing it as open. Acknowledge before you start `boss inbox --wait` again: it
+returns at once while an unhandled message exists. Unhandled messages are shown
+again after an attach.
+
+| Message | What to do |
+| --- | --- |
+| `worker_question` | Answer or present each question, see “Decide or ask” |
+| `decision_needed` | The loop stopped with a request; read the cause and remedy, then decide or present it |
+| `standstill` | Work does not move on, for example because a commit hook rejected the parking commit; name the cause and fix or present it |
+| `change_finished` | Tell the operator in plain language what was built, tested, reviewed and decided, and name open notes; `boss summary <change>` shows it again |
+| `run_failed` | Name the cause and what must happen next |
+| `queue_empty` | Say so and ask for or suggest the next change |
+
+## Decide or ask
+
+Answer a worker question by its id with
+`boss answer <question-id> <option number or text>`. The worker that asked
+continues in the same session.
+
+- **Technical** (how something is built, no visible effect for users): decide
+  it yourself, record it with `--source chat-boss --reason <why>` and tell the
+  operator briefly what you decided.
+- **Product** (what users see, scope, wording, priorities): answer it yourself
+  only when `openspec/goal.md` or the change's specs already answer it, and
+  cite that place in `--reason`. Otherwise ask the operator.
+- **Irreversible** (deleting or migrating data, publishing, deploying, spending
+  money, secrets, contacting others): always ask the operator. The runtime
+  rejects `chat-boss` here.
+
+Check the category before you answer. A question marked technical that is
+really product or irreversible belongs to the operator. With
+`[questions] technical_decisions = "operator"` every decision belongs to the
+operator.
+
+Ask the operator in plain language: the question, its background, every choice
+with its consequence, and the recommendation. Ask in a normal reply, not with a
+question dialog tool: an open dialog blocks this chat and holds back further
+messages. Record the reply with
+`--source operator`. Never use `--source operator` for something the operator
+did not say.
+
+An unanswered question does not stop the queue. With the default
+`unanswered = "park"` the change is saved as a commit on its branch, other work
+goes on, and the change continues with priority after the answer. With
+`unanswered = "deadline"` the runtime follows the worker's recommendation for a
+product question after `deadline_min` minutes and records source `deadline`;
+irreversible questions and questions without a recommendation keep waiting.
+
+## Steer a run
+
+- Status questions: `boss status --json` shows the active change, phase, live
+  test or wait reason, pending operator request, open questions and parked
+  changes. Answer from it; the worker continues undisturbed.
+- The operator's own changes: put them into the queue with
+  `boss queue add <change>`. Queued changes always run before changes derived
+  from the goal.
+- Stop: `boss stop` ends both the running child and the supervisor at the next
+  safe boundary. Distinguish `stopping` from a completed stop.
+
+Routine transitions proceed without asking for approval. Report a real blocker
+with its specific reason and next action.
+
+## Project and queue model
 
 The boss owns one project at a time. Its inputs are the project's gitignored
 `boss.toml`, the optional short `openspec/goal.md` and the visible ordered
@@ -38,7 +134,7 @@ trailing block such as `- [ ] example-change — pending [apply=claude-core]` or
 `boss queue set` preserves omitted overrides and unrelated text and renders the
 canonical `plan,apply,review` order. Effective resolution is explicit CLI
 `--runner` > active change snapshot > queue entry override > `boss.toml`
-`[roles]` default; `boss` stays project-global. Overrides are validated against
+`[roles]` default. Overrides are validated against
 `[runners]` before any branch, tab or worker starts (unknown names fail with
 `unknown_runner`) and snapshotted into `.boss/state.json` at change start so
 later queue edits do not switch a running change; status and run JSON expose
@@ -52,9 +148,9 @@ and gitignored; the runtime never rewrites an existing file. There is no
 global `boss.toml`: create the project file with `boss init --project <path>`
 or write it yourself with `[roles]`, `[runners.<name>]`, minimal `[models]`
 metadata, `[tests]` command/timeout, an optional review role, an optional
-`[quota]` table, an optional `[limits]` table and an optional `[agent]`
-table. Do not edit `boss.toml` during a change; `boss doctor` warns when it is
-tracked by Git.
+`[quota]` table, an optional `[limits]` table and optional `[questions]`
+and `[chat]` tables. Do not edit `boss.toml` during a change; `boss doctor`
+warns when it is tracked by Git.
 
 The optional `[limits]` table sets `max_apply_fix_rounds` (default 3
 consecutive failed test-fix attempts per window) and `max_review_rounds`
@@ -189,11 +285,12 @@ For the active change the runtime runs:
 
 ## Supervised foreground operation
 
-For an explicit request to keep watching future queue or goal work, use
-`boss supervise --project <path>` in a persistent Herdr tab. `boss run` is a
-foreground loop, and `boss dispatch` is a one-shot manual apply start.
-Supervisors retry transient failures within the runtime's retry budget and
-automatically continue after quota reset or a recorded operator answer.
+`boss start` runs `boss supervise --project <path>` in a persistent Herdr tab.
+It stays alive across changes, retries transient failures within the runtime's
+retry budget and automatically continues after a quota reset or a recorded
+answer. `boss run` is a one-shot foreground loop, and `boss dispatch` is a
+one-shot manual apply start without tests, review, archive or supervision.
+`boss stop` ends both the child and the supervisor.
 
 ## Stop, resume, recovery and quota waiting
 
@@ -250,14 +347,25 @@ prewritten changes still skip exploration.
 
 ## Operator requests
 
-When the runtime reports a pending operator request, show the ID, stop kind,
-reason and all tailored choices with the exact `boss answer <id> <choice>`
-command and any required `--extra-rounds <n>` argument. A healthy supervisor
-consumes the recorded answer. For an unsupervised run, give the explicit
-`boss resume` command as well. Wait for the operator's own decision.
+A stop that needs a decision arrives as a `decision_needed` message and as the
+pending operator request in `boss request` and `boss status`. It names the ID,
+stop kind, reason, the underlying cause with remedy, and all tailored choices
+with the exact `boss answer <id> <choice>` command and any required
+`--extra-rounds <n>` argument.
 
-- Never answer a request on the operator's behalf, and never choose or record
-  a default without the operator's own decision.
+Decide it yourself when it is technical: a retry after a transient failure
+whose cause is gone, or another budget window when the findings show progress.
+Record it with `--source chat-boss --reason <why>` and tell the operator. Do
+not repeat a retry that failed with the same cause; bring it to the operator.
+Bring model mismatches, unrelated local files and everything that could lose
+work or cost noticeably more to the operator as well.
+
+After `boss answer` a healthy supervisor continues by itself; no `boss resume`
+is needed. For an unsupervised run, give the explicit `boss resume` command.
+
+- Never answer a request or question that is reserved for the operator without
+  an operator decision. Wait for the operator's own decision and never invent
+  one.
 - Never modify `[limits]` in `boss.toml` to unblock one occurrence; keep the
   operator-owned configuration and environment untouched.
 - Budget pauses (`tests_failed`, `review_findings`) offer `continue` (fresh
@@ -268,7 +376,8 @@ consumes the recorded answer. For an unsupervised run, give the explicit
 - Other actionable stops (`prompt_failed`, `worker_settle_unavailable`,
   `worker_settle_timeout`, `model_mismatch`, `dirty_workspace`,
   `snapshot_error`, `archive_failed`, `artifacts_missing`,
-  `review_unverifiable`, `test_recovery_required`) offer `retry` and `inspect`.
+  `review_unverifiable`, `test_recovery_required`, `commit_failed`) offer
+  `retry` and `inspect`.
 - `boss answer` validates and records the decision atomically without starting
   work or changing `boss.toml`. An explicit `boss resume` consumes the recorded
   answer: `continue` and `continue-extra` dispatch the stored failure or
@@ -291,45 +400,23 @@ failure or findings to the apply worker without re-running the gate or
 re-reviewing the same commit; reaching the limit again pauses with a new
 request id. Ordinary crash recovery does not grant a fresh window.
 
-## Runtime boss agent, events and heartbeats
+## Events, heartbeats and quota waits
 
-The chat-facing boss skill still waits for the operator and never answers a
-pending request on the operator's behalf. The runtime's explicitly configured
-boss-agent policy is a separate, runtime-only authority: when `roles.boss` is
-configured and the optional `[agent]` table is not disabled (`enabled` defaults
-to true only with `roles.boss`, explicit `enabled = false` disables autonomous
-answers), the supervisor may wake that runner on decision-worthy events and
-heartbeat slots. The boss agent receives event JSON, status, journal context,
-the pending request and remaining caps, writes one decision contract JSON, and
-only the runtime validates and records it with source `boss-agent`. That
-exception is bounded to evidence-backed `retry` (late or complete artifacts,
-or a quiet/readable transient failure), `continue` against the base window
-limits, bounded `continue-extra` within `max_auto_extra_rounds`, and audited
-reasons/evidence/remaining caps in
-state and journal; it never edits `boss.toml`, limits or model pins and never
-bypasses test, review or model gates. Model mismatches, dirty workspaces,
-archive failures, unclear evidence and exhausted caps escalate to the normal
-operator request. If `roles.boss` is absent, disabled, busy or its turn fails,
-the pending operator request stays unanswered and the fallback is journaled
-once without retry loops.
-
-`[agent]` accepts `enabled`, `max_auto_retries` (default 2),
-`max_auto_extra_rounds` (default 2), `heartbeat_s` (default 600) and optional
-`notify_command`; invalid keys, types or limits fail with
-`invalid_agent_config`. Meaningful transitions append deduplicated JSONL
-records to `.boss/events.jsonl`. `boss status` text/JSON and the Herdr status
-tab show the latest event, a recent feed and the unread count; use
+Meaningful transitions append deduplicated JSONL records to
+`.boss/events.jsonl`. `boss status` text/JSON and the Herdr status tab show the
+latest event, a recent feed and the unread count; use
 `boss events [--tail <n>] [--json] [--ack]` to read the feed and advance the
-`.boss/events.seen` cursor. `notify_command` receives each new event JSON on
-stdin with `BOSS_EVENT_*` and `BOSS_PROJECT` variables under a bounded timeout;
-a failing or hanging notifier logs one warning and delays the transition by at
-most that timeout. While a worker
-turn is active, at most one `turn-heartbeat` per `heartbeat_s` slot records
-phase, elapsed time, state/journal/test-log activity, suite-lock holder and
-worker/session evidence; idle, waiting-request and quota-wait states stay
-quiet. `boss agent handle <event-id>` (or `boss process <event-id>`) runs the
-serialized handler when manual inspection is needed; the supervisor runs that
-turn as a background job so heartbeats and stop handling stay responsive.
+`.boss/events.seen` cursor. Events are a log for looking things up; only inbox
+messages need handling.
+
+`[chat]` accepts `heartbeat_s` (default 600) and an optional `notify_command`;
+invalid values fail with `invalid_chat_config`. `notify_command` receives each
+new event JSON on stdin with `BOSS_EVENT_*` and `BOSS_PROJECT` variables under a
+bounded timeout; a failing or hanging notifier logs one warning and delays the
+transition by at most that timeout. While a worker turn is active, at most one
+`turn-heartbeat` per `heartbeat_s` slot records phase, elapsed time,
+state/journal/test-log activity, suite-lock holder and worker/session evidence.
+Heartbeats create no inbox message.
 
 Quota gating runs before every worker start (including before a change branch
 is created) and after every worker turn settles, using the phase's runner kind

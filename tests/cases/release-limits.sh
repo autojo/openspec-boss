@@ -133,7 +133,7 @@ check_contains "review prompt: stale evidence falls back to no-evidence" \
   "No verified passing runtime acceptance gate evidence exists for reviewed SHA sha-abc." "$review_prompt_stale"
 check_not_contains "review prompt: stale omits verified evidence" "Reviewed SHA: sha-old" "$review_prompt_stale"
 P_PCF="$TMP/proj-prompt-cleanup"
-make_project "$P_PCF" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PCF" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PCF/boss.toml"
 seed_change "$P_PCF" "pcf"
 git -C "$P_PCF" add openspec/changes/pcf

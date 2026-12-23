@@ -5,15 +5,14 @@
 status_build_json() {
   local project="$1" cfg state queue goal journal_file journal_text journal_tail active_change next_change derived quota_json limits_json
   local effective_limits_json budget_overrides_json supervisor_json test_json="null" state_dir supervisor_mode view="null"
-  local events_json agent_json agent_policy_json
+  local events_json chat_json
   cfg="$(config_json "$project")" || return 1
   limits_json="$(config_limits_json "$project" "$cfg")" || return 1
   state="$(state_read_json "$project")"
   effective_limits_json="$(operator_request_effective_limits_json "$limits_json" "$state")"
   budget_overrides_json="$(printf '%s' "$state" | jq -c '.budget_overrides // {}')"
   events_json="$(events_summary_json "$project" 10)"
-  agent_json="$(config_agent_json "$project" "$cfg" 2>/dev/null || printf '{}')"
-  agent_policy_json="$(agent_policy_view_json "$project" "$cfg" "$state" 2>/dev/null || printf '{}')"
+  chat_json="$(chat_status_json "$project" 2>/dev/null || printf '{}')"
   supervisor_json="$(supervisor_overview_json "$project" 2>/dev/null || printf '{}')"
   [ -n "$supervisor_json" ] || supervisor_json='{}'
   supervisor_mode="$(jq -r '.mode // ""' <<<"$supervisor_json")"
@@ -60,7 +59,7 @@ status_build_json() {
     --argjson limits "$limits_json" --argjson effective_limits "$effective_limits_json" \
     --argjson budget_overrides "$budget_overrides_json" \
     --argjson supervisor "$supervisor_json" --argjson view "$view" --argjson test "$test_json" \
-    --argjson events "$events_json" --argjson agent "$agent_json" --argjson agent_policy "$agent_policy_json" \
+    --argjson events "$events_json" --argjson chat "$chat_json" \
     --argjson now "$(date +%s)" '
     def resolve_role($role; $change; $explicit):
       if ($explicit // "") != "" then {runner: $explicit, source: "cli"}
@@ -166,8 +165,9 @@ status_build_json() {
         recent_events: $events.recent_events,
         unread_event_count: $events.unread_event_count,
         seen_event_id: $events.seen_event_id,
-        agent: $agent,
-        agent_policy: $agent_policy,
+        chat: $chat,
+        open_questions: [($s.questions // [])[] | select(.answer == null)],
+        parked: [($s.parked // [])[] | {change, phase: .state.phase, branch: .state.branch, parked_at}],
         supervisor: $supervisor,
         quota: $quota,
         waiting_quota: ($quota.waiting_quota // false),
@@ -187,8 +187,7 @@ status_build_json() {
         roles: {
           plan: (($cfg.roles // {}).plan // null),
           apply: (($cfg.roles // {}).apply // null),
-          review: (($cfg.roles // {}).review // ($cfg.review // {}).runner // null),
-          boss: (($cfg.roles // {}).boss // null)
+          review: (($cfg.roles // {}).review // ($cfg.review // {}).runner // null)
         },
         runners: ($cfg.runners // {}),
         lock: {path: ($project + "/.boss/run.lock"), held: $lock_held, owner_pid: $lock_owner},
@@ -304,7 +303,14 @@ cmd_status() {
          (if (.outcome // "") != "" then " outcome=\(.outcome)" else "" end) +
          (if (.summary // "") != "" then " - \(.summary)" else "" end)) | join("\n"))
      else empty end),
-    "agent policy: enabled=\(.agent_policy.enabled // false) max_auto_retries=\(.agent_policy.max_auto_retries // 0) remaining_retries=\(.agent_policy.remaining_retries // 0) max_auto_extra_rounds=\(.agent_policy.max_auto_extra_rounds // 0) remaining_extra_rounds=\(.agent_policy.remaining_extra_rounds // "n/a") heartbeat_s=\(.agent_policy.heartbeat_s // 600)",
+    (if .chat.bound != true then "chat session: none bound (boss start or boss attach)"
+     elif .chat.pane_id == null then "chat session: bound without push target, \(.chat.unhandled_messages) unhandled message(s)"
+     else "chat session: \(.chat.kind) in pane \(.chat.pane_id), " +
+       (if .chat.reachable == true then "reachable (\(.chat.session_state))"
+        elif .chat.reachable == false then "closed; run boss attach in a new session" else "state unknown" end) +
+       ", \(.chat.unhandled_messages) unhandled message(s)" end),
+    (.open_questions[]? | "open question \(.id) (change \(.change), \(.category)): \(.question)"),
+    (.parked[]? | "parked: \(.change) at phase \(.phase // "-") on \(.branch // "-")"),
     "phase: \(.phase // "-")",
     "branch: \(.branch // "-")",
     (if .current_test.status == "waiting_suite_lock" then

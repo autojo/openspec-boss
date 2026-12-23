@@ -181,8 +181,8 @@ check_not_contains "init: no legacy claude apply default" '/opsx:apply' "$(cat "
 init_oc_apply="$(awk '/^\[runners\.opencode\]$/{f=1;next} /^\[/{f=0} f && /^apply = /{print; exit}' "$P_INIT/boss.toml")"
 check_eq "init: opencode apply uses installed skill name" 'apply = "/openspec-apply-change {change}"' "$init_oc_apply"
 check_not_contains "init: no legacy opencode apply default" '/opsx-apply' "$(cat "$P_INIT/boss.toml")"
-check_eq "init: generated config validates" "plan=codex apply=opencode review=claude boss=opencode" \
-  "$(run_boss config-json --project "$P_INIT" | jq -r '"plan=\(.roles.plan) apply=\(.roles.apply) review=\(.roles.review) boss=\(.roles.boss)"')"
+check_eq "init: generated config validates" "plan=codex apply=opencode review=claude boss=none" \
+  "$(run_boss config-json --project "$P_INIT" | jq -r '"plan=\(.roles.plan) apply=\(.roles.apply) review=\(.roles.review) boss=\(.roles.boss // "none")"')"
 check_contains "init: no global boss.toml path in template" "# This file is operator-owned" "$(cat "$P_INIT/boss.toml")"
 h1="$(sha256sum "$P_INIT/boss.toml" | cut -d' ' -f1)"
 out="$(run_boss init --project "$P_INIT")"

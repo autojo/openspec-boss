@@ -524,7 +524,7 @@ check_eq "skip explore resume: apply ran" "1" "$(grep -c '^apply$' "$HERDR_STUB_
 # Complete artifacts skip a blocked plan-runner quota; incomplete changes still wait.
 new_stub_state skip-explore-quota
 P_QSKIP="$TMP/proj-skip-explore-quota"
-make_project "$P_QSKIP" $'[quota]\npoll_s = 1' $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_QSKIP" $'[quota]\npoll_s = 1' $'[roles]\nplan = "codex"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QSKIP/boss.toml"
 seed_change "$P_QSKIP" "qskip-pre"
 printf -- '- [ ] qskip-pre — pending\n' >"$P_QSKIP/openspec/queue.md"
@@ -539,7 +539,7 @@ check_eq "skip explore quota: apply worker prompted" "1" "$(grep -c '^apply$' "$
 
 new_stub_state skip-explore-quota-incomplete
 P_QBLOCK="$TMP/proj-skip-explore-quota-incomplete"
-make_project "$P_QBLOCK" $'[quota]\npoll_s = 1' $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_QBLOCK" $'[quota]\npoll_s = 1' $'[roles]\nplan = "codex"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QBLOCK/boss.toml"
 printf -- '- [ ] qblock-pre — pending\n' >"$P_QBLOCK/openspec/queue.md"
 write_codex_quota_file "$STUB/qblock-codex/2026/12/21/rollout.jsonl" 95 20 "$((QNOW + 5000))" "$((QNOW + 7200))" "$QOBS"

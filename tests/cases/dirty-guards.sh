@@ -126,7 +126,7 @@ check_contains "multi dirty: second change pending" "multi-b" "$(cat "$P_MULTI/o
 # worker-owned file is not exempt on the next gate/archive check.
 new_stub_state stale-ownership
 P_STALE="$TMP/proj-stale-ownership"
-make_project "$P_STALE" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "opencode"\nboss = "opencode"'
+make_project "$P_STALE" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_STALE/boss.toml"
 printf 'base\n' >"$P_STALE/src.txt"
 git -C "$P_STALE" add src.txt
@@ -173,7 +173,7 @@ check_not_contains "owned edit: operator edit not on base" "operator mid test ed
 # deleting .boss.
 new_stub_state dispatch-reset
 P_DRESET="$TMP/proj-dispatch-reset"
-make_project "$P_DRESET" "" $'[roles]\nplan = "codex"\napply = "codex"\nboss = "codex"'
+make_project "$P_DRESET" "" $'[roles]\nplan = "codex"\napply = "codex"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_DRESET/boss.toml"
 mkdir -p "$STUB/codex/2026/12/18"
 cat >"$STUB/codex/2026/12/18/rollout-ses-stub.jsonl" <<'EOF'

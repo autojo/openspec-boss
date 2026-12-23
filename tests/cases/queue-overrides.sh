@@ -7,7 +7,7 @@
 # immutability, visibility, early validation and read-only doctor checks.
 new_stub_state queue-runner-overrides
 P_QRO="$TMP/proj-queue-runner-overrides"
-make_project "$P_QRO" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_QRO" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"'
 cat >>"$P_QRO/boss.toml" <<'EOF'
 
 [runners.claude-core]
@@ -103,7 +103,7 @@ check_contains "queue override docs: skill annotation" "[plan=claude apply=claud
 
 # Precedence and snapshot resolution (direct runtime helpers, no worker loops).
 P_QRES="$TMP/proj-queue-resolution"
-make_project "$P_QRES" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "codex"\nboss = "opencode"'
+make_project "$P_QRES" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "codex"'
 cat >>"$P_QRES/boss.toml" <<'EOF'
 
 [runners.claude-core]

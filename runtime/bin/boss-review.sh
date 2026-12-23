@@ -128,6 +128,8 @@ review_worker_turn() {
   prompt="$(review_prompt_for "$change" "$project" "$sha" "${file#"$project"/}" "${md#"$project"/}" "$gate_evidence")"
   resume_note="$(quota_resume_note_for "$project" "review")"
   if [ -n "$resume_note" ]; then prompt="$prompt"$'\n'"$resume_note"; fi
+  prompt="$(question_answer_prompt "$project" "$change" review "$prompt" "$runner" || printf '%s' "$prompt")"
+  worker_turn_note "$project" "$change" review review
   agent="$(role_agent_name review "$change")"
   worker="$(exec 8>&-; ensure_role_worker "$project" review review "$runner" "review-$(normalize_name "$change")" "$agent" "$project")" || exit 1
   worker_session="$(printf '%s' "$worker" | jq -r '.session_id // empty')"
@@ -162,6 +164,13 @@ review_worker_turn() {
     state_update_worker_session "$project" review "$session_id" "$session_source"
   fi
   model_result="$(verify_worker_model "$project" review "$runner" "$worker_started" "$session_id")" || model_result="null"
+  if [ "$(questions_open_json "$project" "$change")" != "[]" ]; then
+    # The reviewer waits for an answer: no verdict and no counted round.
+    jq -nc --arg sha "$sha" --arg reviewer "$review_runner_name" --argjson model_result "$model_result" \
+      '{verdict: "question", result: "question", findings: [], file: null, reviewed_sha: $sha, reviewer: $reviewer,
+        round: null, window_round: null, model_status: ($model_result.status // "unverifiable"), model_verification: $model_result}'
+    return 0
+  fi
   verdict="$(review_read_verdict "$project" "$change" "$sha")"
   if [ -n "$stale_stamp" ] && [ "$(jq -r '.file' <<<"$verdict")" = "$stale_file" ] &&
      [ "$(review_evidence_stamp "$stale_file")" = "$stale_stamp" ]; then

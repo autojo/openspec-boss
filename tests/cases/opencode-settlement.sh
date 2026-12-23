@@ -48,7 +48,7 @@ check_eq "opencode evidence: jobs missing uses empty stub" "0" "$ev_rc"
 # Clean turn: delivered prompt plus post-delivery idle marker settles.
 new_stub_state opencode-turn-clean
 P_OC_CLEAN="$TMP/proj-opencode-turn-clean"
-make_project "$P_OC_CLEAN" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_CLEAN" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OC_CLEAN/boss.toml"
 printf -- '- [ ] oc-clean — pending\n' >"$P_OC_CLEAN/openspec/queue.md"
 cat >"$STUB/clean-hook.sh" <<EOF
@@ -71,7 +71,7 @@ check_eq "opencode turn clean: no stale diagnostic" "null" "$(jq -r '.settle_dia
 # Steered prompt: detail busy is older than prompt start, post-delivery idle settles.
 new_stub_state opencode-turn-steered
 P_OC_STEER="$TMP/proj-opencode-turn-steered"
-make_project "$P_OC_STEER" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_STEER" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OC_STEER/boss.toml"
 printf -- '- [ ] oc-steer — pending\n' >"$P_OC_STEER/openspec/queue.md"
 cat >"$STUB/oc-api-steered.sh" <<'EOF'
@@ -102,7 +102,7 @@ check_eq "opencode turn steered: test gate ran" "true" "$(grep -q 'test gate for
 # marker exists after prompt delivery, so the turn times out.
 new_stub_state opencode-turn-stale
 P_OC_STALE="$TMP/proj-opencode-turn-stale"
-make_project "$P_OC_STALE" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_STALE" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OC_STALE/boss.toml"
 printf -- '- [ ] oc-stale — pending\n' >"$P_OC_STALE/openspec/queue.md"
 cat >"$STUB/stale-hook.sh" <<EOF
@@ -128,7 +128,7 @@ check_eq "opencode turn stale idle: no test gate journal" "0" "$(grep -c 'test g
 # running job blocks settlement until it clears and a new idle marker arrives.
 new_stub_state opencode-job-outlives
 P_OC_JOB="$TMP/proj-opencode-job-outlives"
-make_project "$P_OC_JOB" $'[limits]\nmax_apply_fix_rounds = 1' $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_JOB" $'[limits]\nmax_apply_fix_rounds = 1' $'[roles]\napply = "opencode"'
 cat >"$STUB/job-gate.sh" <<EOF
 #!/usr/bin/env bash
 if [ -f "$STUB/jobs-cleared" ]; then echo "2 passed, 0 failed"; exit 0; fi
@@ -208,7 +208,7 @@ check_eq "opencode settle race: idle marker after poll start accepted" "0" "$oc_
 # Preflight active session and running job keep the prompt undelivered.
 new_stub_state opencode-preflight-busy
 P_OC_PRE="$TMP/proj-opencode-preflight-busy"
-make_project "$P_OC_PRE" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_PRE" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 printf -- '- [ ] oc-pre — pending\n' >"$P_OC_PRE/openspec/queue.md"
 printf '{"data":{"ses-pre":{"type":"running"}}}' >"$STUB/active.json"
 out="$(OPENCODE_STUB_ACTIVE_FILE="$STUB/active.json" \
@@ -222,7 +222,7 @@ check_eq "opencode preflight active: prompt not sent" "0" "$(grep -c '^agent pro
 check_eq "opencode preflight active: diagnostic reason" "preprompt_timeout" "$(jq -r '.settle_diagnostic.reason // empty' "$P_OC_PRE/.boss/state.json")"
 new_stub_state opencode-preflight-job
 P_OC_PREJ="$TMP/proj-opencode-preflight-job"
-make_project "$P_OC_PREJ" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_PREJ" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 printf -- '- [ ] oc-prej — pending\n' >"$P_OC_PREJ/openspec/queue.md"
 printf '{"data":[{"id":"job-pre","status":"running"}]}' >"$STUB/jobs-run.json"
 out="$(OPENCODE_STUB_JOBS_FILE="$STUB/jobs-run.json" \
@@ -238,7 +238,7 @@ check_eq "opencode preflight job: diagnostic jobs" "1" "$(jq -r '.settle_diagnos
 # Unreadable settlement evidence fails closed and surfaces in request/status.
 new_stub_state opencode-settle-unreadable
 P_OC_UNREAD="$TMP/proj-opencode-settle-unreadable"
-make_project "$P_OC_UNREAD" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_UNREAD" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 printf -- '- [ ] oc-unread — pending\n' >"$P_OC_UNREAD/openspec/queue.md"
 printf '{"bad":"messages"}' >"$STUB/bad-messages.json"
 out="$(OPENCODE_STUB_MESSAGES_FILE="$STUB/bad-messages.json" \

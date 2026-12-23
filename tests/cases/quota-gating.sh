@@ -64,7 +64,7 @@ fi
 # Blocked preflight before explore.
 new_stub_state quota-pre-explore
 P_PE="$TMP/proj-quota-pre-explore"
-make_project "$P_PE" $'[quota]\npoll_s = 1' $'[roles]\nplan = "claude"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PE" $'[quota]\npoll_s = 1' $'[roles]\nplan = "claude"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PE/boss.toml"
 seed_quota_active_state "$P_PE" "q-pre-explore" explore
 PE_CLAUDE="$STUB/pre-explore-claude.json"
@@ -83,7 +83,7 @@ quota_kill_bg "$pepid"
 # Blocked preflight before the test-fix worker.
 new_stub_state quota-pre-testfix
 P_PTF="$TMP/proj-quota-pre-testfix"
-make_project "$P_PTF" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"\nboss = "opencode"'
+make_project "$P_PTF" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"'
 seed_quota_active_state "$P_PTF" "q-pre-testfix" test
 PTF_CLAUDE="$STUB/pre-testfix-claude.json"
 QNOW_PTF="$(date +%s)"
@@ -101,7 +101,7 @@ quota_kill_bg "$ptfpid"
 # Blocked preflight before review.
 new_stub_state quota-pre-review
 P_PRV="$TMP/proj-quota-pre-review"
-make_project "$P_PRV" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_PRV" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PRV/boss.toml"
 seed_quota_active_state "$P_PRV" "q-pre-review" review
 PRV_CLAUDE="$STUB/pre-review-claude.json"
@@ -120,7 +120,7 @@ quota_kill_bg "$prvpid"
 # Blocked preflight before review-fix (review findings from an unmonitored reviewer).
 new_stub_state quota-pre-reviewfix
 P_PRF="$TMP/proj-quota-pre-reviewfix"
-make_project "$P_PRF" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"\nreview = "opencode"\nboss = "opencode"'
+make_project "$P_PRF" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"\nreview = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PRF/boss.toml"
 seed_quota_active_state "$P_PRF" "q-pre-reviewfix" review
 PRF_CLAUDE="$STUB/pre-reviewfix-claude.json"
@@ -140,7 +140,7 @@ quota_kill_bg "$prfpid"
 # Post-turn quota exhaustion after explore and after review.
 new_stub_state quota-post-explore
 P_POE="$TMP/proj-quota-post-explore"
-make_project "$P_POE" $'[quota]\npoll_s = 1' $'[roles]\nplan = "claude"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_POE" $'[quota]\npoll_s = 1' $'[roles]\nplan = "claude"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_POE/boss.toml"
 seed_quota_active_state "$P_POE" "q-post-explore" explore
 POE_CLAUDE="$STUB/post-explore-claude.json"
@@ -159,7 +159,7 @@ quota_kill_bg "$poepid"
 
 new_stub_state quota-post-review
 P_POR="$TMP/proj-quota-post-review"
-make_project "$P_POR" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_POR" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_POR/boss.toml"
 seed_quota_active_state "$P_POR" "q-post-review" review
 POR_CLAUDE="$STUB/post-review-claude.json"
@@ -182,7 +182,7 @@ quota_kill_bg "$porpid"
 for checkpoint_case in clean findings stale-commit stale-runner; do
   new_stub_state "review-checkpoint-$checkpoint_case"
   P_CHECKPOINT="$TMP/proj-review-checkpoint-$checkpoint_case"
-  make_project "$P_CHECKPOINT" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+  make_project "$P_CHECKPOINT" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"'
   sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_CHECKPOINT/boss.toml"
   seed_change "$P_CHECKPOINT" checkpoint
   git -C "$P_CHECKPOINT" add openspec
@@ -238,7 +238,7 @@ done
 # enforced after the wait resumes instead of running tests or committing.
 new_stub_state quota-fix-test-mismatch
 P_PTM="$TMP/proj-quota-fix-test-mismatch"
-make_project "$P_PTM" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"\nboss = "opencode"'
+make_project "$P_PTM" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"'
 seed_quota_active_state "$P_PTM" "q-fix-test-m" apply
 PTM_CLAUDE="$STUB/fix-test-mismatch-claude.json"
 QNOW_PTM="$(date +%s)"
@@ -267,7 +267,7 @@ check_eq "quota test-fix mismatch: no commit" "0" "$(git -C "$P_PTM" log master 
 # Mismatch + quota exhaustion after the review-fix worker.
 new_stub_state quota-fix-review-mismatch
 P_PRM="$TMP/proj-quota-fix-review-mismatch"
-make_project "$P_PRM" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"\nreview = "opencode"\nboss = "opencode"'
+make_project "$P_PRM" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"\nreview = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PRM/boss.toml"
 seed_quota_active_state "$P_PRM" "q-fix-review-m" review
 PRM_CLAUDE="$STUB/fix-review-mismatch-claude.json"
@@ -300,7 +300,7 @@ check_not_contains "quota review-fix mismatch: no test gate" "test gate for q-fi
 # must not invent a state file for non-monitored plan/review starts.
 new_stub_state quota-manual-preserve
 P_QPRES="$TMP/proj-quota-manual-preserve"
-make_project "$P_QPRES" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "opencode"\nboss = "opencode"'
+make_project "$P_QPRES" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QPRES/boss.toml"
 mkdir -p "$P_QPRES/.boss"
 jq -n '{status: "paused", paused: true, stop_requested: true,
@@ -326,7 +326,7 @@ qpres_text="$(quota_boss "$QSTUB/no-codex-pres" "$QSTUB/no-claude-pres" "" statu
 check_contains "quota manual preserve: text keeps paused marker" "status: paused (paused)" "$qpres_text"
 new_stub_state quota-manual-nostate
 P_QNS="$TMP/proj-quota-manual-nostate"
-make_project "$P_QNS" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_QNS" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QNS/boss.toml"
 quota_boss "$QSTUB/no-codex-ns" "$QSTUB/no-claude-ns" "" plan start scope-n --project "$P_QNS" >/dev/null
 check_eq "quota manual preserve: no state file invented" "absent" "$([ -e "$P_QNS/.boss/state.json" ] && echo present || echo absent)"

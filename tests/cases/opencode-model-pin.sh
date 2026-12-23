@@ -148,7 +148,7 @@ pin_session_file() {
 
 new_stub_state pin-basic
 P_PIN_BASIC="$TMP/proj-pin-basic"
-make_project "$P_PIN_BASIC" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_BASIC" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_BASIC/boss.toml"
 seed_change "$P_PIN_BASIC" "pin-basic"
 git -C "$P_PIN_BASIC" add openspec/changes/pin-basic
@@ -194,7 +194,7 @@ check_eq "pin basic: stub rejects non-msg_ prompt id" "1" "$NEW_BAD_PROMPT_ID_RC
 
 new_stub_state pin-postturn
 P_PIN_POST="$TMP/proj-pin-postturn"
-make_project "$P_PIN_POST" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_POST" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_POST/boss.toml"
 seed_change "$P_PIN_POST" "pin-postturn"
 git -C "$P_PIN_POST" add openspec/changes/pin-postturn
@@ -240,7 +240,7 @@ check_contains "pin post-turn: status text reason names mismatch" "on model mism
 
 new_stub_state pin-failure
 P_PIN_FAIL="$TMP/proj-pin-fail"
-make_project "$P_PIN_FAIL" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_FAIL" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_FAIL/boss.toml"
 seed_change "$P_PIN_FAIL" "pin-fail"
 git -C "$P_PIN_FAIL" add openspec/changes/pin-fail
@@ -278,7 +278,7 @@ check_contains "pin failure: status shows mismatch" "model: mismatch" "$(run_bos
 
 new_stub_state pin-failure-stale
 P_PIN_STALE="$TMP/proj-pin-stale"
-make_project "$P_PIN_STALE" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_STALE" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_STALE/boss.toml"
 seed_change "$P_PIN_STALE" "pin-stale"
 git -C "$P_PIN_STALE" add openspec/changes/pin-stale
@@ -313,7 +313,7 @@ check_not_contains "pin stale failure: journal is not Codex drift" "Codex" "$(ca
 
 new_stub_state pin-missing-sid
 P_PIN_NOSID="$TMP/proj-pin-nosid"
-make_project "$P_PIN_NOSID" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_NOSID" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_NOSID/boss.toml"
 seed_change "$P_PIN_NOSID" "pin-nosid"
 git -C "$P_PIN_NOSID" add openspec/changes/pin-nosid
@@ -337,7 +337,7 @@ check_eq "pin missing sid: request declared model" "deepseek/deepseek-flash" "$(
 
 new_stub_state pin-api-unavailable
 P_PIN_NOAPI="$TMP/proj-pin-noapi"
-make_project "$P_PIN_NOAPI" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_NOAPI" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_NOAPI/boss.toml"
 seed_change "$P_PIN_NOAPI" "pin-noapi"
 git -C "$P_PIN_NOAPI" add openspec/changes/pin-noapi
@@ -358,7 +358,7 @@ check_not_contains "pin api unavailable: journal not drift" "OpenCode pin drift"
 
 new_stub_state pin-session-list-fail
 P_PIN_LF="$TMP/proj-pin-list-fail"
-make_project "$P_PIN_LF" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_LF" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_LF/boss.toml"
 seed_change "$P_PIN_LF" "pin-lf"
 git -C "$P_PIN_LF" add openspec/changes/pin-lf
@@ -401,7 +401,7 @@ check_contains "pin session-list fail: journal check confirmed" "OpenCode pin ch
 
 new_stub_state pin-unpinned-noapi
 P_PIN_UNPIN_NOAPI="$TMP/proj-pin-unpinned-noapi"
-make_project "$P_PIN_UNPIN_NOAPI" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_UNPIN_NOAPI" "" $'[roles]\napply = "opencode"'
 python3 - "$P_PIN_UNPIN_NOAPI/boss.toml" <<'PY'
 import sys
 path = sys.argv[1]
@@ -433,7 +433,7 @@ check_eq "pin unpinned noapi: test gate ran" "true" "$(grep -q 'test gate for pi
 
 new_stub_state pin-unverifiable-fail
 P_PIN_UNVER_FAIL="$TMP/proj-pin-unver-fail"
-make_project "$P_PIN_UNVER_FAIL" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_UNVER_FAIL" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_UNVER_FAIL/boss.toml"
 seed_change "$P_PIN_UNVER_FAIL" "pin-unver-fail"
 git -C "$P_PIN_UNVER_FAIL" add openspec/changes/pin-unver-fail
@@ -457,7 +457,7 @@ check_not_contains "pin unverifiable fail: journal never says drift" "OpenCode p
 
 new_stub_state pin-unverifiable-restore
 P_PIN_UNVER_OK="$TMP/proj-pin-unver-ok"
-make_project "$P_PIN_UNVER_OK" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_UNVER_OK" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_UNVER_OK/boss.toml"
 seed_change "$P_PIN_UNVER_OK" "pin-unver-ok"
 git -C "$P_PIN_UNVER_OK" add openspec/changes/pin-unver-ok
@@ -486,7 +486,7 @@ check_not_contains "pin unverifiable restore: journal never says drift" "OpenCod
 
 new_stub_state pin-unpinned
 P_PIN_UNPIN="$TMP/proj-pin-unpinned"
-make_project "$P_PIN_UNPIN" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_UNPIN" "" $'[roles]\napply = "opencode"'
 python3 - "$P_PIN_UNPIN/boss.toml" <<'PY'
 import sys
 path = sys.argv[1]
@@ -524,7 +524,7 @@ check_contains "pin unpinned: journal skipped" "OpenCode pin skipped for apply s
 
 new_stub_state pin-testfix
 P_PIN_TF="$TMP/proj-pin-testfix"
-make_project "$P_PIN_TF" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_TF" "" $'[roles]\napply = "opencode"'
 seed_change "$P_PIN_TF" "pin-testfix"
 git -C "$P_PIN_TF" add openspec/changes/pin-testfix
 git -C "$P_PIN_TF" commit -qm "seed pin-testfix"
@@ -582,7 +582,7 @@ check_contains "pin test-fix: journal restore recorded" "OpenCode pin restore fo
 
 new_stub_state pin-reviewfix
 P_PIN_RF="$TMP/proj-pin-reviewfix"
-make_project "$P_PIN_RF" "" $'[roles]\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_PIN_RF" "" $'[roles]\napply = "opencode"\nreview = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_RF/boss.toml"
 seed_change "$P_PIN_RF" "pin-reviewfix"
 git -C "$P_PIN_RF" add openspec/changes/pin-reviewfix
@@ -615,7 +615,7 @@ check_contains "pin review-fix: journal restore recorded" "OpenCode pin restore 
 
 new_stub_state pin-review
 P_PIN_RV="$TMP/proj-pin-review"
-make_project "$P_PIN_RV" "" $'[roles]\nplan = "codex"\napply = "codex"\nreview = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_RV" "" $'[roles]\nplan = "codex"\napply = "codex"\nreview = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_RV/boss.toml"
 seed_change "$P_PIN_RV" "pin-review"
 git -C "$P_PIN_RV" add openspec/changes/pin-review
@@ -648,7 +648,7 @@ check_contains "pin review: journal restore recorded" "OpenCode pin restore for 
 
 new_stub_state pin-review-mismatch
 P_PIN_RVMM="$TMP/proj-pin-review-mismatch"
-make_project "$P_PIN_RVMM" "" $'[roles]\nplan = "codex"\napply = "codex"\nreview = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_RVMM" "" $'[roles]\nplan = "codex"\napply = "codex"\nreview = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_RVMM/boss.toml"
 seed_change "$P_PIN_RVMM" "pin-review-mismatch"
 git -C "$P_PIN_RVMM" add openspec/changes/pin-review-mismatch
@@ -682,7 +682,7 @@ check_eq "pin review mismatch: request effort status" "mismatch|default" \
 
 new_stub_state pin-plan
 P_PIN_PLAN="$TMP/proj-pin-plan"
-make_project "$P_PIN_PLAN" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_PLAN" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 mkdir -p "$P_PIN_PLAN/.boss"
 printf '{}\n' >"$P_PIN_PLAN/.boss/state.json"
 PIN_PLAN_STATE="$STUB/session.json"
@@ -709,7 +709,7 @@ check_eq "pin plan: state pin recorded" "restored|plan" \
 
 new_stub_state pin-review-manual
 P_PIN_RVM="$TMP/proj-pin-review-manual"
-make_project "$P_PIN_RVM" "" $'[roles]\nplan = "codex"\napply = "codex"\nreview = "opencode"\nboss = "opencode"'
+make_project "$P_PIN_RVM" "" $'[roles]\nplan = "codex"\napply = "codex"\nreview = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PIN_RVM/boss.toml"
 seed_change "$P_PIN_RVM" "pin-rvm"
 git -C "$P_PIN_RVM" add openspec/changes/pin-rvm

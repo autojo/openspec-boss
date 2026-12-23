@@ -211,6 +211,7 @@ supervisor_has_work() {
   local project="$1" state="$2" active next derived
   active="$(printf '%s' "$state" | jq -r '.active_change // .active.change // empty' 2>/dev/null || true)"
   [ -n "$active" ] && return 0
+  [ -n "$(parked_ready_change "$project")" ] && return 0
   next="$(queue_next_change "$project" 2>/dev/null || true)"
   [ -n "$next" ] && return 0
   if [ -n "$(goal_text_of "$project" 2>/dev/null || true)" ]; then
@@ -220,140 +221,14 @@ supervisor_has_work() {
   return 1
 }
 
-SUPERVISOR_AGENT_JOB_PID=""
-SUPERVISOR_AGENT_JOB_PROJECT=""
-SUPERVISOR_AGENT_JOB_EVENT=""
-SUPERVISOR_AGENT_JOB_OUT=""
-SUPERVISOR_AGENT_JOB_ERR=""
-
-supervisor_agent_job_running() {
-  local pid="${SUPERVISOR_AGENT_JOB_PID:-}"
-  [ -n "$pid" ] || return 1
-  jobs -pr 2>/dev/null | grep -qx "$pid"
-}
-
-supervisor_agent_job_stop() {
-  local pid="${SUPERVISOR_AGENT_JOB_PID:-}" i=0
-  [ -n "$pid" ] || return 0
-  # The job is started in its own session/process group; terminate the whole
-  # group so herdr/hook children do not outlive the handler or retain locks.
-  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
-  while supervisor_agent_job_running && [ "$i" -lt 20 ]; do
-    sleep 0.05 2>/dev/null || sleep 1
-    i=$((i + 1))
-  done
-  if supervisor_agent_job_running; then
-    kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
-  fi
-  wait "$pid" 2>/dev/null || true
-  # Clean up any group descendants left after the leader exited.
-  kill -KILL -- "-$pid" 2>/dev/null || true
-  rm -f "${SUPERVISOR_AGENT_JOB_OUT:-}" "${SUPERVISOR_AGENT_JOB_ERR:-}" 2>/dev/null || true
-  SUPERVISOR_AGENT_JOB_PID=""
-  SUPERVISOR_AGENT_JOB_PROJECT=""
-  SUPERVISOR_AGENT_JOB_EVENT=""
-  SUPERVISOR_AGENT_JOB_OUT=""
-  SUPERVISOR_AGENT_JOB_ERR=""
-  return 0
-}
-
-supervisor_agent_job_poll() {
-  local project="$1" pid="${SUPERVISOR_AGENT_JOB_PID:-}" rc=0 ws="" at event_type reason err_tail=""
-  local out_file="${SUPERVISOR_AGENT_JOB_OUT:-}" err_file="${SUPERVISOR_AGENT_JOB_ERR:-}"
-  local eid="${SUPERVISOR_AGENT_JOB_EVENT:-}"
-  [ -n "$pid" ] || return 0
-  if supervisor_agent_job_running; then
-    return 0
-  fi
-  wait "$pid" 2>/dev/null || rc=$?
-  ws="$(agent_wakeup_status "$project" "$eid" 2>/dev/null || true)"
-  if [ -z "$ws" ]; then
-    at="$(now_iso)"
-    reason="handler failed (exit $rc)"
-    if [ -f "$err_file" ]; then
-      err_tail="$(tail -n 2 "$err_file" 2>/dev/null | tr '\r\n\t' '   ' | sed -e 's/[[:space:]]\{2,\}/ /g' -e 's/^ //' -e 's/ $//' | cut -c1-200 || true)"
-      [ -n "$err_tail" ] && reason="$reason: $err_tail"
-    fi
-    event_type="$(event_read_by_id "$project" "$eid" 2>/dev/null | jq -r '.type // empty' 2>/dev/null || true)"
-    state_update "$project" '
-      . as $s | ($s.agent_policy // {}) as $p
-      | .agent_policy = ($p + {
-          wakeups: (($p.wakeups // {}) + {($eid): {status: "failed", at: $at,
-            event_type: (if $et == "" then null else $et end), request_id: null,
-            reason: $reason}})
-        })
-    ' --arg eid "$eid" --arg at "$at" --arg et "$event_type" --arg reason "$reason" 2>/dev/null || true
-    journal_append "$project" "boss-agent fallback for event $eid: $reason; pending operator request remains unanswered"
-  fi
-  rm -f "$out_file" "$err_file" 2>/dev/null || true
-  SUPERVISOR_AGENT_JOB_PID=""
-  SUPERVISOR_AGENT_JOB_PROJECT=""
-  SUPERVISOR_AGENT_JOB_EVENT=""
-  SUPERVISOR_AGENT_JOB_OUT=""
-  SUPERVISOR_AGENT_JOB_ERR=""
-  SUPERVISOR_AGENT_EVENTS_SIG=""
-  SUPERVISOR_AGENT_PROCESSED=1
-  return 0
-}
-
-supervisor_agent_tick() {
-  local project="$1" cfg agent_cfg enabled boss_runner state pending candidates eid runtime_bin out_file err_file
-  local events_file events_sig now_tick
-  SUPERVISOR_AGENT_PROCESSED=0
-  if [ -n "${SUPERVISOR_AGENT_JOB_PID:-}" ]; then
-    supervisor_agent_job_poll "$project" || true
-    return 0
-  fi
-  events_file="$(event_file_for "$project")"
-  [ -f "$events_file" ] || return 0
-  cfg="$(config_json "$project" 2>/dev/null)" || return 0
-  agent_cfg="$(config_agent_json "$project" "$cfg" 2>/dev/null || printf '{}')"
-  enabled="$(printf '%s' "$agent_cfg" | jq -r '.enabled // false' 2>/dev/null || printf false)"
-  boss_runner="$(printf '%s' "$agent_cfg" | jq -r '.boss_runner // empty' 2>/dev/null || true)"
-  if [ "$enabled" != "true" ] && [ -n "$boss_runner" ]; then return 0; fi
-  events_sig="$(stat -c '%Y:%s' "$events_file" 2>/dev/null || wc -c <"$events_file" 2>/dev/null || printf 0)"
-  now_tick="$(now_ms)"
-  if [ "${SUPERVISOR_AGENT_EVENTS_SIG:-}" = "$events_sig" ] && [ $(( now_tick - ${SUPERVISOR_AGENT_TICK_MS:-0} )) -lt 1000 ]; then
-    return 0
-  fi
-  SUPERVISOR_AGENT_EVENTS_SIG="$events_sig"
-  SUPERVISOR_AGENT_TICK_MS="$now_tick"
-  state="$(state_read_json "$project")"
-  pending="$(printf '%s' "$state" | jq -c '.pending_request // null' 2>/dev/null || printf null)"
-  candidates="$(events_jsonl_to_array "$events_file" | jq -r --argjson state "$state" --argjson pending "$pending" '
-    ($pending // null) as $p
-    | ($p != null and (($p.status // "") != "answered") and (($p.answer // null) == null)) as $has_pending
-    | ($p.id // "") as $pid
-    | ($state.agent_policy.wakeups // {}) as $w
-    | ($state.active_change // $state.active.change // "") as $active_change
-    | ($active_change != "" and ($p == null) and (($state.paused // false) != true) and (($state.quota_wait // null) == null)) as $active_ok
-    | [ .[]
-        | select(($w[.id] // null) == null)
-        | select(
-            (.type == "turn-heartbeat" and $active_ok and ((.change // "") == $active_change))
-            or ((.type == "request-created" or .type == "model-mismatch" or .type == "supervisor-failed")
-                and $has_pending
-                and (((.request_id // "") == "") or ((.request_id // "") == $pid))
-                and (($w | to_entries | map(select(.value.request_id == $pid)) | length) == 0)))
-      ]
-    | sort_by(.id | ltrimstr("ev-") | tonumber? // 0)
-    | .[0].id // empty' 2>/dev/null || true)"
-  [ -n "$candidates" ] || return 0
-  eid="$candidates"
-  SUPERVISOR_AGENT_PROCESSED=1
-  runtime_bin="${BOSS_RUNTIME_BIN:-boss}"
-  out_file="$(mktemp "${TMPDIR:-/tmp}/boss-agent-out.XXXXXX" 2>/dev/null || mktemp)" || out_file="/dev/null"
-  err_file="$(mktemp "${TMPDIR:-/tmp}/boss-agent-err.XXXXXX" 2>/dev/null || mktemp)" || err_file="/dev/null"
-  BOSS_EVENT_SOURCE=supervisor python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
-    bash "$runtime_bin" agent handle "$eid" --project "$project" --json \
-    >"$out_file" 2>"$err_file" 7>&- 8>&- 9>&- &
-  SUPERVISOR_AGENT_JOB_PID=$!
-  SUPERVISOR_AGENT_JOB_PROJECT="$project"
-  SUPERVISOR_AGENT_JOB_EVENT="$eid"
-  SUPERVISOR_AGENT_JOB_OUT="$out_file"
-  SUPERVISOR_AGENT_JOB_ERR="$err_file"
-  SUPERVISOR_AGENT_EVENTS_SIG=""
-  return 0
+# supervisor_only_parked <project> <state> <mode> -- true when nothing but
+# changes with unanswered questions is left.
+supervisor_only_parked() {
+  local project="$1" state="$2"
+  jq -e '((.parked // []) | length) > 0 and (.active_change // "") == ""' <<<"$state" >/dev/null 2>&1 || return 1
+  [ -z "$(parked_ready_change "$project")" ] || return 1
+  [ -z "$(queue_next_change "$project")" ] || return 1
+  [ "$3" = "queue" ] || [ -z "$(goal_derived_change "$project")" ]
 }
 
 supervisor_extract_result_json() {
@@ -386,7 +261,6 @@ supervisor_signal_stop() {
 
 supervisor_finish_stop() {
   local project="$1"
-  supervisor_agent_job_stop 2>/dev/null || true
   # A child can exit before a test descendant releases the inherited run
   # lock. Keep reporting stopping until the project owner has settled.
   while run_lock_held "$project"; do sleep 0.1; done
@@ -417,7 +291,11 @@ supervisor_child_failure_retry() {
       "$(jq -nc --arg error "$error" --argjson attempts "$retry_attempt_next" --argjson max "$max_retries" \
         '{error: $error, attempts: $attempts, max_retries: $max}')" \
       "${error}:${retry_attempt_next}" || true
-    supervisor_agent_job_stop 2>/dev/null || true
+    chat_message_add "$project" run_failed "$(state_read_json "$project" | jq -r '.active_change // empty')" \
+      "The supervisor gave up after $retry_attempt_next failed attempts. Cause: $error" \
+      "Look at boss status and $(supervisor_log_file_for "$project"), remove the cause and run: boss start" "" \
+      "supervisor-failed:$(supervisor_state_read_json "$project" | jq -r '.started_at // ""')" || true
+    chat_deliver "$project" final || true
     return 1
   fi
   delay=$(( base_ms << (retry_attempt_next - 1) ))
@@ -440,7 +318,7 @@ supervisor_child_failure_retry() {
 cmd_supervise() {
   local project_name="" arg project state pending pending_status pending_id answer_present
   local mode out_file err_file child_pid child_rc result_json result_outcome
-  local err_tail err_text retry_attempt=0 wait_logged_id="" idle_logged=0 lock_wait_logged=0
+  local err_tail err_text retry_attempt=0 wait_logged_id="" idle_logged=0 lock_wait_logged=0 chat_wait_logged=0
   local poll_ms retry_base_ms retry_max_ms max_retries delay next_override at
   local child_outcome child_mode child_started_ms supervision_mode="continuous"
   local queue_run_id="${BOSS_QUEUE_LAUNCH_ID:-}"
@@ -490,7 +368,22 @@ cmd_supervise() {
       supervisor_finish_stop "$project"
       return $?
     fi
-    supervisor_agent_tick "$project" || true
+    if chat_tick "$project"; then
+      if [ "$chat_wait_logged" -eq 0 ]; then
+        supervisor_state_update "$project" '
+          .status = "waiting_chat_session" | .child_pid = null | .child_mode = null | .updated_at = $at
+        ' --arg at "$(now_iso)" || true
+        journal_append "$project" "supervisor waits for boss attach: the bound chat session is closed"
+        chat_wait_logged=1
+      fi
+      supervisor_sleep_ms "$project" "$poll_ms"
+      continue
+    fi
+    if [ "$chat_wait_logged" -eq 1 ]; then
+      chat_wait_logged=0
+      wait_logged_id=""
+      idle_logged=0
+    fi
     state="$(state_read_json "$project")"
     pending="$(printf '%s' "$state" | jq -c '.pending_request // null' 2>/dev/null || printf 'null')"
     if [ -n "$pending" ] && [ "$pending" != "null" ]; then
@@ -499,6 +392,11 @@ cmd_supervise() {
       answer_present="$(printf '%s' "$pending" | jq -r '(.answer // null) != null' 2>/dev/null || printf false)"
       if [ "$pending_status" = "answered" ] || [ "$answer_present" = "true" ]; then
         mode="resume"
+        wait_logged_id=""
+        idle_logged=0
+      elif question_park_due "$project"; then
+        # The child parks the change and continues with other work.
+        mode="run"
         wait_logged_id=""
         idle_logged=0
       else
@@ -513,13 +411,23 @@ cmd_supervise() {
           wait_logged_id="$pending_id"
           idle_logged=0
         fi
-        supervisor_agent_tick "$project" || true
         supervisor_sleep_ms "$project" "$poll_ms"
         continue
       fi
     else
       wait_logged_id=""
-      if [ "$supervision_mode" = "queue" ] || supervisor_has_work "$project" "$state"; then
+      if supervisor_only_parked "$project" "$state" "$supervision_mode"; then
+        if [ "$idle_logged" -ne 2 ]; then
+          supervisor_state_update "$project" '
+            .status = "waiting_parked" | .child_mode = null | .waiting_request_id = null
+            | .child_pid = null | .next_retry_at = null | .last_error = null | .updated_at = $at
+          ' --arg at "$(now_iso)" || true
+          journal_append "$project" "supervisor waits: only parked changes with open questions are left"
+          idle_logged=2
+        fi
+        supervisor_sleep_ms "$project" "$poll_ms"
+        continue
+      elif [ "$supervision_mode" = "queue" ] || supervisor_has_work "$project" "$state"; then
         idle_logged=0
         mode="run"
       else
@@ -531,6 +439,7 @@ cmd_supervise() {
           ' --arg at "$at" 2>/dev/null || true
           journal_append "$project" "supervisor idle: no active change, pending request, or queued/goal work"
           supervisor_log_append "$project" "idle; watching for queued/goal work"
+          chat_queue_empty_message "$project" || true
           idle_logged=1
         fi
         supervisor_sleep_ms "$project" "$poll_ms"
@@ -565,10 +474,10 @@ cmd_supervise() {
       | .next_retry_at = null | .last_error = null | .lock_owner_pid = null | .updated_at = $at
     ' --argjson pid "$child_pid" --arg mode "$mode" --arg id "${pending_id:-}" --arg at "$at" 2>/dev/null || true
     # A trapped signal interrupts Bash's wait before the child has exited.
-    # Poll while the child runs so active-turn heartbeats and serialized
-    # boss-agent wakeups keep flowing instead of blocking until child exit.
+    # Poll while the child runs so that heartbeats and messages to the chat
+    # session keep flowing instead of blocking until child exit.
     local last_hook_ms=0 now_hook_ms hook_ms=1000 hbs
-    hbs="$(config_agent_json "$project" 2>/dev/null | jq -r '.heartbeat_s // 600' 2>/dev/null || printf 600)"
+    hbs="$(config_chat_json "$project" 2>/dev/null | jq -r '.heartbeat_s // 600' 2>/dev/null || printf 600)"
     case "$hbs" in ''|*[!0-9]*|0) hbs=600 ;; esac
     [ "$hbs" -le 2 ] && hook_ms=200
     while :; do
@@ -576,7 +485,7 @@ cmd_supervise() {
       if [ "$last_hook_ms" -eq 0 ] || [ $((now_hook_ms - last_hook_ms)) -ge "$hook_ms" ]; then
         last_hook_ms="$now_hook_ms"
         heartbeat_tick "$project" "$child_pid" "$child_started_ms" || true
-        supervisor_agent_tick "$project" || true
+        chat_tick "$project" || true
       fi
       if jobs -pr 2>/dev/null | grep -qx "$child_pid"; then
         sleep 0.05 2>/dev/null || sleep 1
@@ -585,13 +494,6 @@ cmd_supervise() {
       wait "$child_pid"
       child_rc=$?
       [ "$child_rc" -gt 128 ] && kill -0 "$child_pid" 2>/dev/null || break
-    done
-    local drain_i=0 drain_processed=1
-    while [ "$drain_i" -lt 10 ]; do
-      SUPERVISOR_AGENT_PROCESSED=0
-      supervisor_agent_tick "$project" || true
-      [ "${SUPERVISOR_AGENT_PROCESSED:-0}" -eq 1 ] || break
-      drain_i=$((drain_i + 1))
     done
     result_json="$(supervisor_extract_result_json "$out_file")"
     result_outcome="$(printf '%s' "$result_json" | jq -r '.outcome // empty' 2>/dev/null || true)"
@@ -639,7 +541,6 @@ cmd_supervise() {
     retry_attempt=0
     case "$result_outcome" in
       queue_drained)
-        supervisor_agent_job_stop 2>/dev/null || true
         supervisor_state_update "$project" '
           .status = "queue_drained" | .child_mode = null | .retry_attempt = 0
           | .archived_count = $count | .updated_at = $at
@@ -649,10 +550,10 @@ cmd_supervise() {
           "$(jq -nc --arg id "$queue_run_id" --argjson count "$(jq '.archived | length' <<<"$result_json")" \
             '{run_id: (if $id == "" then null else $id end), archived_count: $count}')" \
           "${queue_run_id:-}:$(jq '.archived | length' <<<"$result_json")" || true
-        return $?
+        chat_deliver "$project" final || true
+        return 0
         ;;
       stopped)
-        supervisor_agent_job_stop 2>/dev/null || true
         at="$(now_iso)"
         supervisor_state_update "$project" '
           .status = "stopped" | .child_pid = null | .waiting_request_id = null
@@ -665,7 +566,6 @@ cmd_supervise() {
         return 0
         ;;
       operator_inspect)
-        supervisor_agent_job_stop 2>/dev/null || true
         at="$(now_iso)"
         supervisor_state_update "$project" '
           .status = "stopped" | .child_pid = null | .waiting_request_id = null
@@ -678,11 +578,13 @@ cmd_supervise() {
           '{"reason":"operator_inspect"}' "operator_inspect:$at" || true
         return 0
         ;;
-      pending_operator_request|no_next_change|finished|idle|"")
+      pending_operator_request|no_next_change|finished|idle|chat_session_closed|waiting_parked|"")
         # Let the next loop iteration inspect persisted state/request/work.
         if [ "$result_outcome" = "no_next_change" ] || [ "$result_outcome" = "finished" ] || [ "$result_outcome" = "idle" ]; then
           idle_logged=0
         fi
+        # The next iteration must see a session that closed just now.
+        [ "$result_outcome" != "chat_session_closed" ] || CHAT_TICK_AT=0
         if [ "$result_outcome" = "pending_operator_request" ]; then
           wait_logged_id=""
         fi

@@ -6,7 +6,7 @@
 # 19. OpenCode worker identity resolution/backfill and settlement failures.
 new_stub_state opencode-identity
 P_OC_LATE="$TMP/proj-opencode-late"
-make_project "$P_OC_LATE" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_LATE" "" $'[roles]\napply = "opencode"'
 seed_change "$P_OC_LATE" "oc-late"
 git -C "$P_OC_LATE" add openspec/changes/oc-late
 git -C "$P_OC_LATE" commit -qm "seed oc-late"
@@ -29,7 +29,7 @@ check_eq "opencode identity: late session source recorded" "opencode" "$(jq -r '
 wait 2>/dev/null || true
 
 P_OC_REUSE="$TMP/proj-opencode-reuse"
-make_project "$P_OC_REUSE" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_REUSE" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "sleep 3; echo 2 passed, 0 failed"|' "$P_OC_REUSE/boss.toml"
 seed_change "$P_OC_REUSE" "oc-reuse"
 git -C "$P_OC_REUSE" add openspec/changes/oc-reuse
@@ -65,7 +65,7 @@ check_eq "opencode identity: reused session source backfilled" "opencode" "$(jq 
 check_eq "opencode identity: reuse points worker at role" "apply" "$(jq -r '.worker.role // empty' "$P_OC_REUSE/.boss/state.json")"
 
 P_OC_AFTER="$TMP/proj-opencode-after-prompt"
-make_project "$P_OC_AFTER" "" $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_AFTER" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 python3 - "$P_OC_AFTER/boss.toml" <<'PY'
 import sys
 path = sys.argv[1]
@@ -98,7 +98,7 @@ check_eq "opencode identity: post-prompt backfill source" "opencode" "$(jq -r '.
 
 new_stub_state opencode-unresolved
 P_OC_UNRES="$TMP/proj-opencode-unresolved"
-make_project "$P_OC_UNRES" "" $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_UNRES" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OC_UNRES/boss.toml"
 printf -- '- [ ] oc-unres — pending\n' >"$P_OC_UNRES/openspec/queue.md"
 out="$(BOSS_OPENCODE_SESSION_WAIT_MS=0 OPENCODE_STUB_SESSION_WAIT_MARKER=1 \
@@ -113,7 +113,7 @@ check_not_contains "opencode settle: unresolved never ran test gate" "test gate 
 
 new_stub_state opencode-settle-blocks
 P_OC_BLOCKS="$TMP/proj-opencode-settle-blocks"
-make_project "$P_OC_BLOCKS" "" $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_OC_BLOCKS" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 cat >"$STUB/gate-blocks.sh" <<EOF
 #!/usr/bin/env bash
 if [ -f "$STUB/settled-marker" ]; then echo "2 passed, 0 failed"; exit 0; fi
@@ -156,7 +156,7 @@ check_eq "opencode settle: gate saw settled marker" "present" "$([ -f "$STUB/set
 # 20. OpenCode prompt delivery grace: delivery tag, advancing session, lost prompt.
 new_stub_state opencode-grace
 P_GRACE="$TMP/proj-opencode-grace"
-make_project "$P_GRACE" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_GRACE" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 out="$(HERDR_STUB_PROMPT_ERROR=agent_prompt_stalled \
   HERDR_STUB_LAST_PROMPT_FILE="$STUB/last-grace-prompt" HERDR_STUB_PANE_SHOW_LAST_PROMPT=1 \
   BOSS_AGENT_PROMPT_GRACE_MS=500 \
@@ -166,7 +166,7 @@ check_eq "prompt grace: visible tag single submission" "1" "$(grep -c '^agent pr
 
 new_stub_state opencode-grace-session
 P_GRACE_S="$TMP/proj-opencode-grace-session"
-make_project "$P_GRACE_S" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_GRACE_S" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 cat >"$STUB/oc-api-now.sh" <<'EOF'
 #!/usr/bin/env bash
 now="$(date +%s%3N)"
@@ -184,7 +184,7 @@ check_eq "prompt grace: advancing session single submission" "1" "$(grep -c '^ag
 
 new_stub_state opencode-grace-lost
 P_GRACE_L="$TMP/proj-opencode-grace-lost"
-make_project "$P_GRACE_L" "" $'[roles]\nplan = "opencode"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_GRACE_L" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 err="$(HERDR_STUB_PROMPT_ERROR=agent_prompt_stalled \
   BOSS_AGENT_PROMPT_GRACE_MS=50 \
   run_boss_fail plan start grace-lost --project "$P_GRACE_L" --runner opencode 2>&1)"; rc=$?
@@ -223,7 +223,7 @@ check_eq "role scope: apply session updated" "ses-new-apply" "$(jq -r '.workers.
 # 22. Late OpenCode edits stay owned and the test gate waits for settlement.
 new_stub_state opencode-late-edit
 P_LATE_EDIT="$TMP/proj-opencode-late-edit"
-make_project "$P_LATE_EDIT" "" $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_LATE_EDIT" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 cat >"$STUB/gate-late-edit.sh" <<EOF
 #!/usr/bin/env bash
 if [ -f "$STUB/late-settled" ]; then sleep 3; echo "2 passed, 0 failed"; exit 0; fi
@@ -279,7 +279,7 @@ check_eq "late edit: late edit archived" "late worker edit" "$(git -C "$P_LATE_E
 # the dirty guard.
 new_stub_state opencode-prompt-fail-loop
 P_PFAIL="$TMP/proj-opencode-prompt-fail-loop"
-make_project "$P_PFAIL" "" $'[roles]\napply = "opencode"\nboss = "opencode"'
+make_project "$P_PFAIL" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_PFAIL/boss.toml"
 seed_change "$P_PFAIL" "pfail"
 git -C "$P_PFAIL" add openspec/changes/pfail
@@ -349,7 +349,7 @@ check_contains "budget test: successful resume journal" "resuming stored test fa
 # 4.1: a green gate resets the fix counter so a later failure gets a full budget.
 new_stub_state reset-door
 P_RESET="$TMP/proj-budget-reset"
-make_project "$P_RESET" $'[limits]\nmax_apply_fix_rounds = 1\nmax_review_rounds = 5' $'[roles]\nplan = "codex"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_RESET" $'[limits]\nmax_apply_fix_rounds = 1\nmax_review_rounds = 5' $'[roles]\nplan = "codex"\napply = "opencode"\nreview = "claude"'
 cat >"$STUB/gate-reset.sh" <<EOF
 #!/usr/bin/env bash
 count_file="$STUB/reset-gate-count"
@@ -376,7 +376,7 @@ check_contains "budget reset: final gate passed" "test gate for reset-one: pass"
 # findings without re-reviewing, and a fresh window reaching the limit stops again.
 new_stub_state review-resume
 P_REV="$TMP/proj-review-resume"
-make_project "$P_REV" $'[limits]\nmax_apply_fix_rounds = 3\nmax_review_rounds = 1' $'[roles]\nplan = "codex"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_REV" $'[limits]\nmax_apply_fix_rounds = 3\nmax_review_rounds = 1' $'[roles]\nplan = "codex"\napply = "opencode"\nreview = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_REV/boss.toml"
 mkdir -p "$STUB/claude"
 printf '{"type":"assistant","sessionId":"ses-stub","message":{"model":"claude-opus-5-5"}}\n' >"$STUB/claude/ses-stub.jsonl"
@@ -403,7 +403,7 @@ check_eq "review budget: clean review archives" "finished" "$(printf '%s' "$out"
 # Repeated manual review of the same commit does not increase the window count.
 new_stub_state review-same-sha
 P_RSHA="$TMP/proj-review-same-sha"
-make_project "$P_RSHA" "" $'[roles]\nplan = "codex"\napply = "opencode"\nreview = "claude"\nboss = "opencode"'
+make_project "$P_RSHA" "" $'[roles]\nplan = "codex"\napply = "opencode"\nreview = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_RSHA/boss.toml"
 printf 'seed\n' >"$P_RSHA/src.txt"
 git -C "$P_RSHA" add src.txt

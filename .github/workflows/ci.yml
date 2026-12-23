@@ -51,13 +51,13 @@ jobs:
       matrix:
         shard:
           - name: shard-1
-            cases: "agent-events docs-contracts orchestrator quota-runtime request-lifecycle"
+            cases: "agent-events chat-inbox docs-contracts orchestrator quota-runtime request-lifecycle"
           - name: shard-2
             cases: "operator-requests quota-gating surfaces-archive worker-resilience workers-models"
           - name: shard-3
             cases: "codex-guard opencode-history opencode-model-pin opencode-runtime release-limits supervisor"
           - name: shard-4
-            cases: "config-status dirty-guards lifecycle opencode-settlement queue-overrides quota-core"
+            cases: "config-status dirty-guards lifecycle opencode-settlement queue-overrides quota-core worker-questions"
     steps:
       - uses: actions/checkout@v4
 

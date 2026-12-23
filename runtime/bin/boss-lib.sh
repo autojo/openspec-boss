@@ -347,21 +347,20 @@ if isinstance(data, dict):
             unattended.setdefault(key, 0)
             if isinstance(unattended[key], float):
                 sys.exit("unattended.%s must be a non-negative integer" % key)
-    roles = data.get("roles") if isinstance(data.get("roles"), dict) else {}
-    has_boss = isinstance(roles.get("boss"), str) and roles.get("boss") != ""
-    agent = data.get("agent")
-    if isinstance(agent, dict):
-        agent.setdefault("enabled", has_boss)
-        agent.setdefault("max_auto_retries", 2)
-        agent.setdefault("max_auto_extra_rounds", 2)
-        agent.setdefault("heartbeat_s", 600)
-    elif "agent" not in data:
-        data["agent"] = {
-            "enabled": has_boss,
-            "max_auto_retries": 2,
-            "max_auto_extra_rounds": 2,
-            "heartbeat_s": 600,
-        }
+    questions = data.setdefault("questions", {})
+    if isinstance(questions, dict):
+        questions.setdefault("unanswered", "park")
+        questions.setdefault("deadline_min", 60)
+        questions.setdefault("technical_decisions", "boss")
+        if isinstance(questions["deadline_min"], float):
+            sys.exit("questions.deadline_min must be a positive integer")
+    chat = data.setdefault("chat", {})
+    if isinstance(chat, dict):
+        chat.setdefault("heartbeat_s", 600)
+    # Keys of the removed boss agent are ignored; boss doctor names them.
+    data.pop("agent", None)
+    if isinstance(data.get("roles"), dict):
+        data["roles"].pop("boss", None)
 json.dump(data, sys.stdout, separators=(",", ":"))
 PY
 )"
@@ -403,7 +402,7 @@ validate_config_json() {
         bad("invalid_project_config"; "boss.toml must be a TOML table")
       else empty end )
     , ( $c | keys[] as $k
-      | select($k | IN("roles", "runners", "models", "tests", "review", "quota", "limits", "unattended", "agent") | not)
+      | select($k | IN("roles", "runners", "models", "tests", "review", "quota", "limits", "unattended", "questions", "chat") | not)
       | if ($k | IN("projects", "profiles", "agents", "missions", "default",
                     "model_providers", "lessons", "journal")) then
           bad("legacy_config"; "old global setting \($k) is not accepted in project boss.toml; use project-local roles, runners, models and tests")
@@ -457,8 +456,8 @@ validate_config_json() {
         else empty end )
     , ( (($c.roles // {}) | to_entries[]
         | .key as $role | .value as $n
-        | if ($role | IN("plan", "apply", "review", "boss") | not) then
-            bad("invalid_role"; "unknown role \($role); use plan, apply, review or boss")
+        | if ($role | IN("plan", "apply", "review") | not) then
+            bad("invalid_role"; "unknown role \($role); use plan, apply or review")
           elif ($n | type) != "string" or ($n | str | not) then
             bad("invalid_role_runner"; "role \($role) must name a runner")
           elif (($c.runners // {}) | has($n) | not) then
@@ -536,23 +535,34 @@ validate_config_json() {
                else empty end)
           end
         else empty end )
-    , ( if ($c | has("agent")) and (($c.agent | type) != "object") then
-          bad("invalid_agent_config"; "agent must be a table with enabled, max_auto_retries, max_auto_extra_rounds, heartbeat_s and optional notify_command")
-        elif ($c | has("agent")) then
-          ($c.agent | to_entries[]
+    , ( if ($c.questions | type) != "object" then
+          bad("invalid_questions_config"; "questions must be a table with unanswered, deadline_min and technical_decisions")
+        else
+          ($c.questions | to_entries[]
            | .key as $k | .value as $v
-           | if ($k | IN("enabled", "max_auto_retries", "max_auto_extra_rounds", "heartbeat_s", "notify_command") | not) then
-               bad("invalid_agent_config"; "unknown agent setting \($k); use enabled, max_auto_retries, max_auto_extra_rounds, heartbeat_s or notify_command")
-             elif $k == "enabled" and ($v | type) != "boolean" then
-               bad("invalid_agent_config"; "agent.enabled must be true or false")
-             elif ($k == "max_auto_retries" or $k == "max_auto_extra_rounds") and (($v | type) != "number" or $v < 0 or ($v | floor) != $v) then
-               bad("invalid_agent_config"; "agent.\($k) must be a non-negative integer")
-             elif $k == "heartbeat_s" and (($v | type) != "number" or $v < 1 or ($v | floor) != $v) then
-               bad("invalid_agent_config"; "agent.heartbeat_s must be a positive integer")
-             elif $k == "notify_command" and (($v | type) != "string" or ($v | str | not)) then
-               bad("invalid_agent_config"; "agent.notify_command must be a non-empty command string")
+           | if ($k | IN("unanswered", "deadline_min", "technical_decisions") | not) then
+               bad("invalid_questions_config"; "unknown questions setting \($k); use unanswered, deadline_min or technical_decisions")
+             elif $k == "unanswered" and ($v | IN("park", "deadline") | not) then
+               bad("invalid_questions_config"; "questions.unanswered must be park or deadline")
+             elif $k == "technical_decisions" and ($v | IN("boss", "operator") | not) then
+               bad("invalid_questions_config"; "questions.technical_decisions must be boss or operator")
+             elif $k == "deadline_min" and (($v | type) != "number" or $v < 1 or ($v | floor) != $v) then
+               bad("invalid_questions_config"; "questions.deadline_min must be a positive integer number of minutes")
              else empty end)
-        else empty end )
+        end )
+    , ( if ($c.chat | type) != "object" then
+          bad("invalid_chat_config"; "chat must be a table with heartbeat_s and optional notify_command")
+        else
+          ($c.chat | to_entries[]
+           | .key as $k | .value as $v
+           | if ($k | IN("heartbeat_s", "notify_command") | not) then
+               bad("invalid_chat_config"; "unknown chat setting \($k); use heartbeat_s or notify_command")
+             elif $k == "heartbeat_s" and (($v | type) != "number" or $v < 1 or ($v | floor) != $v) then
+               bad("invalid_chat_config"; "chat.heartbeat_s must be a positive integer")
+             elif $k == "notify_command" and (($v | type) != "string" or ($v | str | not)) then
+               bad("invalid_chat_config"; "chat.notify_command must be a non-empty command string")
+             else empty end)
+        end )
     , ( if ($c.unattended | type) != "object" then
           bad("invalid_unattended_config"; "unattended must be a table")
         else
@@ -653,46 +663,44 @@ config_quota_json() {
       }'
 }
 
-# config_agent_json [<project>] [<config-json>] -- resolved [agent] policy with
-# defaults applied. Agent policy is enabled by default only when roles.boss is
-# configured; explicit enabled = false disables autonomous decisions.
-config_agent_explicit_disabled() {
-  local project="$1" path
-  path="$(project_config_path "$project")"
-  [ -f "$path" ] || return 1
-  python3 - "$path" <<'PY' >/dev/null 2>&1
-import sys
-try:
-    import tomllib
-except ModuleNotFoundError:
-    sys.exit(1)
-try:
-    with open(sys.argv[1], "rb") as f:
-        data = tomllib.load(f)
-except Exception:
-    sys.exit(1)
-agent = data.get("agent")
-sys.exit(0 if isinstance(agent, dict) and agent.get("enabled") is False else 1)
+# config_retired_keys <project> -- print one line per ignored boss-agent key:
+# <key><TAB><replacement>.
+config_retired_keys() {
+  local path
+  path="$(project_config_path "$1")"
+  [ -f "$path" ] || return 0
+  python3 - "$path" <<'PY' 2>/dev/null || true
+import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    data = tomllib.load(f)
+roles, agent = data.get("roles"), data.get("agent")
+if isinstance(roles, dict) and "boss" in roles:
+    print("roles.boss\tremove it; the chat session that runs boss start is the boss")
+if "agent" in data:
+    agent = agent if isinstance(agent, dict) else {}
+    hints = []
+    if agent.get("enabled") is False:
+        hints.append('set technical_decisions = "operator" in [questions] to keep every decision with the operator')
+    for key in ("heartbeat_s", "notify_command"):
+        if key in agent:
+            hints.append("move %s to [chat]" % key)
+    hints.append("remove [agent]; decisions are configured in [questions], heartbeat and notifier in [chat]")
+    print("[agent]\t" + "; ".join(hints))
 PY
 }
 
-config_agent_json() {
-  local project="$1" cfg="${2:-}"
-  if [ -z "$cfg" ]; then
-    cfg="$(config_json "$project")" || return 1
-  fi
-  printf '%s' "$cfg" | jq -c '
-    . as $c
-    | ($c.agent // {}) as $a
-    | {
-        enabled: (if ($a | has("enabled")) then $a.enabled
-                  else (($c.roles // {}).boss // "") != "" end),
-        max_auto_retries: ($a.max_auto_retries // 2),
-        max_auto_extra_rounds: ($a.max_auto_extra_rounds // 2),
-        heartbeat_s: ($a.heartbeat_s // 600),
-        notify_command: (if (($a.notify_command // "") | length) > 0 then $a.notify_command else null end),
-        boss_runner: (if (($c.roles // {}).boss // "") == "" then null else $c.roles.boss end)
-      }'
+# config_questions_json / config_chat_json <project> [<config-json>] -- the
+# [questions] and [chat] tables with defaults applied.
+config_questions_json() {
+  local cfg="${2:-}"
+  [ -n "$cfg" ] || cfg="$(config_json "$1")" || return 1
+  jq -c '.questions' <<<"$cfg"
+}
+
+config_chat_json() {
+  local cfg="${2:-}"
+  [ -n "$cfg" ] || cfg="$(config_json "$1")" || return 1
+  jq -c '.chat | {heartbeat_s, notify_command: (.notify_command // null)}' <<<"$cfg"
 }
 
 # config_limits_json [<project>] [<config-json>] -- resolved loop limits with
@@ -798,8 +806,8 @@ queue_entry_runners_json() {
 
 # role_runner_name_and_source <project> <role> [<explicit-name>] [<change>]
 # -- print "<name>\t<source>" with precedence explicit CLI > active change
-# snapshot > queue entry override > project [roles]. The boss role stays
-# project-global. Prints nothing when no runner is configured for the role.
+# snapshot > queue entry override > project [roles]. Prints nothing when no
+# runner is configured for the role.
 role_runner_name_and_source() {
   local project="$1" role="$2" explicit="${3:-}" change="${4:-}"
   local cfg name state active snapshot snapshot_change snapshot_role snapshot_authoritative=0 override
@@ -1536,6 +1544,22 @@ engine_command() {
   esac
 }
 
+# worker_question_instruction [<change>] -- how a worker raises a question. The
+# change is named only for workers outside the loop.
+worker_question_instruction() {
+  local change="${1:-}" cmd="boss" found
+  # The boss on PATH may be another version; use this runtime then.
+  found="$(command -v boss 2>/dev/null || true)"
+  if [ -n "${BOSS_RUNTIME_BIN:-}" ] && { [ -z "$found" ] || [ "$(resolve_path "$found")" != "$(resolve_path "$BOSS_RUNTIME_BIN")" ]; }; then
+    cmd="$(printf 'bash %q' "$BOSS_RUNTIME_BIN")"
+  fi
+  printf 'If you need a decision that the change, goal and specs do not answer, do not guess and do not ask in plain text. Run in the project directory:\n'
+  printf '  %s ask "<question>" --category technical|product|irreversible --option "<option 1>" --option "<option 2>" --recommend <option number>%s\n' \
+    "$cmd" "${change:+ --change $change}"
+  printf 'Categories: technical = how it is built; product = behaviour, scope or priority; irreversible = deleting data, deploying or anything that cannot be undone.\n'
+  printf 'Raise all open questions this way, finish what does not depend on them and end your turn. The answers arrive in this session.\n'
+}
+
 plan_prompt_for() {
   local kind="$1" scope="$2" prompt="${3:-}" explore propose other="" body="" token
   explore="$(engine_command "$kind" explore)" || return 1
@@ -1641,7 +1665,8 @@ plan_prompt_for() {
   fi
   printf '%s %s\n' "$explore" "$scope"
   [ -n "$body" ] && printf '%s\n' "$body"
-  printf 'Explore the change and settle the open questions with the operator, each with a recommendation.\n'
+  printf 'Explore the change. Raise every open question with boss ask, each with a recommendation, and wait for the answers.\n'
+  worker_question_instruction "$scope"
   printf 'Then run %s %s and write the proposal, design, specs and tasks.\n' "$propose" "$scope"
 }
 
@@ -1653,6 +1678,7 @@ explore_prompt_for() {
   printf 'Explore the change "%s" in this project and create or update its OpenSpec artifacts.\n' "$change"
   printf 'Write openspec/changes/%s/proposal.md, specs/<capability>/spec.md, design.md and tasks.md using %s %s.\n' "$change" "$propose" "$change"
   printf 'Do not implement code in this turn; only the change artifacts belong to the exploration.\n'
+  worker_question_instruction
 }
 
 acceptance_suite_instruction() {
@@ -1678,6 +1704,7 @@ compose_apply_prompt() {
     acceptance_suite_instruction "$project" "$test_cmd"
   fi
   printf 'Commit policy: do not commit; the boss commits tested work.\n'
+  worker_question_instruction
   printf 'End your turn when the change is applied or you are blocked, and report what remains.\n'
 }
 
@@ -1692,6 +1719,7 @@ compose_test_fix_prompt() {
   acceptance_suite_instruction "$project" "$test_cmd"
   printf 'Fix the implementation; the boss runtime reruns the acceptance gate after your turn.\n'
   printf 'Test output tail:\n%s\n' "$log_tail"
+  worker_question_instruction
   printf 'End your turn when done or blocked.\n'
 }
 
@@ -1703,6 +1731,7 @@ compose_review_fix_prompt() {
     acceptance_suite_instruction "$project" "$test_cmd"
   fi
   printf 'Findings:\n%s\n' "$findings"
+  worker_question_instruction
   printf 'End your turn when done or blocked.\n'
 }
 
@@ -1761,7 +1790,8 @@ review_prompt_for() {
   printf 'Read the committed diff, proposal, specs, design, tasks, tests and the gate log. Assess the plausibility of the supplied gate evidence when present: check that its result, executed test count, configured command and log match the configured gate and the committed diff; report implausible, zero-count, truncated or mismatched evidence as a finding.\n'
   printf 'Use only targeted diagnostics or mutations for the changed area; typecheck, lint and build remain allowed because the runtime gate does not run them.\n'
   printf 'Write %s as JSON {"verdict":"clean"|"findings","findings":[],"reviewed_sha":"%s"} and %s as Markdown starting with "# Independent review by <model> - not a verdict".\n' "$review_json" "$sha" "$review_md"
-  printf 'End your turn after writing both files.\n'
+  worker_question_instruction
+  printf 'End your turn after writing both files, or after raising a question.\n'
 }
 
 # --- Herdr tab helpers ---------------------------------------------------
@@ -2506,11 +2536,24 @@ opencode_worker_backfill() {
   return "$rc"
 }
 
+# worker_start_failure_extra <herdr-output> <kind> <runner> <pane> <tab> --
+# evidence of a failed start: Herdr error, visible output and a known dialog.
+# Read before the tab is closed.
+worker_start_failure_extra() {
+  local text dialog
+  text="$(exec 8>&-; herdr pane read "$4" --source visible --lines 15 2>/dev/null || true)"
+  dialog="$(claude_start_dialog_json "$text" 2>/dev/null || true)"
+  [ -n "$dialog" ] || dialog='{}'
+  herdr_error_extra "$1" | jq -c --arg kind "$2" --arg runner "$3" --arg pane "$4" --arg tab "$5" \
+    --arg tail "$(printf '%s' "$text" | grep -v '^[[:space:]]*$' | tail -n 15)" --argjson d "$dialog" \
+    '. + {kind: $kind, runner: $runner, pane_id: $pane, tab_id: $tab, pane_tail: $tail} + $d'
+}
+
 # start_worker_tab_once <project> <role> <runner-json> <label> <agent> <cwd>
 # -- one native Herdr tab create/start/readiness attempt.
 start_worker_tab_once() {
   local project="$1" role="$2" runner="$3" label="$4" agent="$5" cwd="$6"
-  local kind runner_name model effort ws pane tab created env_line out rc code deadline started=0 msg pane_text tail_json dialog_json extra
+  local kind runner_name model effort ws pane tab created env_line out rc code deadline started=0 msg extra
   local opencode_before="[]" opencode_session="" opencode_started_ms=""
   kind="$(printf '%s' "$runner" | jq -r '.kind // empty')"
   runner_name="$(printf '%s' "$runner" | jq -r '.name // empty')"
@@ -2559,26 +2602,17 @@ start_worker_tab_once() {
     sleep 0.2 2>/dev/null || sleep 1
   done
   if [ "$started" -ne 1 ]; then
-    pane_text="$(exec 8>&-; herdr pane read "$pane" --source visible --lines 15 2>/dev/null || true)"
-    tail_json="$(printf '%s' "$pane_text" | grep -v '^[[:space:]]*$' | tail -n 15 | jq -Rs . 2>/dev/null || printf null)"
-    dialog_json="$(claude_start_dialog_json "$pane_text" 2>/dev/null || true)"
+    extra="$(worker_start_failure_extra "$out" "$kind" "$runner_name" "$pane" "$tab")"
     herdr tab close "$tab" 8>&- >/dev/null 2>&1 || true
     code="$(printf '%s' "$out" | jq -r '.error.code // ""' 2>/dev/null || true)"
     msg="agent '$agent' failed to start: ${code:-exit_status}"
-    extra="$(herdr_error_extra "$out")"
-    extra="$(printf '%s' "$extra" | jq -c --arg kind "$kind" --arg runner "$runner_name" --arg pane "$pane" --arg tab "$tab" --argjson tail "$tail_json" \
-      '. + {kind: $kind, runner: $runner, pane_id: $pane, tab_id: $tab, pane_tail: $tail}')"
-    if [ -n "$dialog_json" ]; then
-      extra="$(printf '%s' "$extra" | jq -c --argjson d "$dialog_json" '. + $d')"
-      msg="$msg; $(printf '%s' "$dialog_json" | jq -r '.remedy')"
-    fi
-    die_json "agent_not_ready" "$msg (pane $pane, tab $tab closed)" "$extra"
+    die_json "agent_not_ready" "$msg$(jq -r '.remedy // empty | "; " + .' <<<"$extra") (pane $pane, tab $tab closed)" "$extra"
   fi
 
   if ! out="$(exec 8>&-; herdr agent wait "$agent" --until idle --timeout "$BOSS_AGENT_TUI_TIMEOUT_MS" 2>&1)"; then
+    extra="$(worker_start_failure_extra "$out" "$kind" "$runner_name" "$pane" "$tab")"
     herdr tab close "$tab" 8>&- >/dev/null 2>&1 || true
-    die_json "agent_not_ready" "agent '$agent' not ready before prompting (pane $pane)" \
-      "$(herdr_error_extra "$out" | jq -c --arg kind "$kind" --arg runner "$runner_name" '. + {kind: $kind, runner: $runner}')"
+    die_json "agent_not_ready" "agent '$agent' not ready before prompting$(jq -r '.remedy // empty | "; " + .' <<<"$extra") (pane $pane)" "$extra"
   fi
 
   if [ "$kind" = "opencode" ]; then
@@ -3509,7 +3543,7 @@ close_worker_tabs() {
   while IFS= read -r tab; do
     [ -n "$tab" ] && close_tab "$tab"
   done < <(jq -r '
-    [ ((.workers // {}) | to_entries[] | select(.key != "boss") | .value | objects | .tab_id // empty),
+    [ ((.workers // {}) | to_entries[] | .value | objects | .tab_id // empty),
       (.worker.tab_id // empty),
       (.active.worker.tab_id // empty),
       (.review_worker.tab_id // empty),
@@ -3998,7 +4032,7 @@ events_jsonl_to_array() {
 event_notify_command() {
   local project="$1" event_json="$2"
   local cfg notify secs out_file err_file rc detail id type
-  cfg="$(config_agent_json "$project" 2>/dev/null || true)"
+  cfg="$(config_chat_json "$project" 2>/dev/null || true)"
   notify="$(printf '%s' "$cfg" | jq -r '.notify_command // empty' 2>/dev/null || true)"
   [ -n "$notify" ] || return 0
   id="$(printf '%s' "$event_json" | jq -r '.id // empty' 2>/dev/null || true)"
@@ -4032,7 +4066,7 @@ event_notify_command() {
 # event_emit <project> <type> <change> <phase> <outcome> <request-id> <summary>
 #            [<data-json>] [<dedupe-marker>]
 # Appends one deduplicated JSONL event to .boss/events.jsonl and invokes the
-# optional [agent] notify_command once for a newly appended event. Never
+# optional [chat] notify_command once for a newly appended event. Never
 # writes to stdout and never fails the loop.
 event_emit() {
   local project="${1:-}" type="${2:-}" change="${3:-}" phase="${4:-}" outcome="${5:-}"
@@ -4136,13 +4170,6 @@ PY
   return 0
 }
 
-event_read_by_id() {
-  local project="$1" id="$2" file
-  file="$(event_file_for "$project")"
-  [ -f "$file" ] || return 1
-  events_jsonl_to_array "$file" | jq -c --arg id "$id" 'map(select(.id == $id)) | .[0] // empty' 2>/dev/null
-}
-
 events_summary_json() {
   local project="$1" limit="${2:-20}" file seen_file seen=""
   file="$(event_file_for "$project")"
@@ -4166,87 +4193,12 @@ events_summary_json() {
     jq -nc '{last_event: null, last_event_id: null, recent_events: [], unread_event_count: 0, total_event_count: 0, seen_event_id: null}'
 }
 
-# agent_policy_view_json <project> <config-json> <state-json> -- resolved
-# autonomous policy configuration with live remaining caps for status/run JSON.
-agent_policy_view_json() {
-  local project="$1" cfg="$2" state="$3" agent active policy
-  agent="$(config_agent_json "$project" "$cfg" 2>/dev/null || printf '{}')"
-  active="$(printf '%s' "$state" | jq -r '.active_change // .active.change // empty' 2>/dev/null || true)"
-  policy="$(printf '%s' "$state" | jq -c --arg active "$active" '
-    (.agent_policy // {}) as $p
-    | if ($p.change // "") != "" and $active != "" and $p.change != $active then
-        {change: $active, retries: {}, extra_rounds_used: {}, occurrence_retries: {},
-         wakeups: ($p.wakeups // {}),
-         last_decision: ($p.last_decision // null), last_heartbeat: ($p.last_heartbeat // null)}
-      else
-        {change: (if $active == "" then null else $active end),
-         retries: ($p.retries // {}),
-         extra_rounds_used: ($p.extra_rounds_used // {}),
-         occurrence_retries: ($p.occurrence_retries // {}),
-         wakeups: ($p.wakeups // {}),
-         last_decision: ($p.last_decision // null),
-         last_heartbeat: ($p.last_heartbeat // null)}
-      end' 2>/dev/null || printf '{}')"
-  jq -nc --argjson a "$agent" --argjson p "$policy" --argjson s "$state" '
-    ($a.max_auto_retries // 2) as $mr
-    | ($a.max_auto_extra_rounds // 2) as $me
-    | ($p.retries // {}) as $retries
-    | ($p.extra_rounds_used // {}) as $extra
-    | (($retries | keys) + ["artifacts_missing", "prompt_failed", "worker_settle_unavailable",
-        "worker_settle_timeout", "review_unverifiable"] | unique) as $rk
-    | (($extra | keys) + ["tests_failed", "review_findings"] | unique) as $ek
-    | ([$rk[] as $k | {key: $k, value: ([($mr - ($retries[$k] // 0)), 0] | max)}] | from_entries) as $rr
-    | ([$ek[] as $k | {key: $k, value: ([($me - ($extra[$k] // 0)), 0] | max)}] | from_entries) as $er
-    | (($s.pending_request // {}).kind // "") as $pk
-    | (($s.pending_request // {}).id // "") as $prid
-    | {
-        enabled: $a.enabled,
-        boss_runner: $a.boss_runner,
-        heartbeat_s: $a.heartbeat_s,
-        notify_command: $a.notify_command,
-        max_auto_retries: $mr,
-        max_auto_extra_rounds: $me,
-        change: $p.change,
-        retries: $retries,
-        retries_remaining: $rr,
-        remaining_retries: (if $pk != "" and ($rr | has($pk)) then $rr[$pk]
-                            elif $pk != "" then ([$mr - ($retries[$pk] // 0), 0] | max)
-                            else $mr end),
-        extra_rounds_used: $extra,
-        extra_rounds_remaining: $er,
-        remaining_extra_rounds: (if $pk != "" then
-            (if ($er | has($pk)) then $er[$pk] else ([$me - ($extra[$pk] // 0), 0] | max) end)
-          else null end),
-        occurrence_retries: ($p.occurrence_retries // {}),
-        pending_occurrence_retried: (if $prid != "" then (($p.occurrence_retries // {}) | has($prid)) else false end),
-        wakeups: ($p.wakeups // {}),
-        last_decision: ($p.last_decision // null),
-        last_heartbeat: ($p.last_heartbeat // null)
-      }'
-}
-
-agent_policy_reset_json() {
-  local change="${1:-}"
-  jq -nc --arg change "$change" '{change: (if $change == "" then null else $change end),
-    retries: {}, extra_rounds_used: {}, occurrence_retries: {}, wakeups: {},
-    last_decision: null, last_heartbeat: null}'
-}
-
-agent_policy_reset_budget_window() {
-  local project="$1" kind="${2:-}"
-  state_update "$project" '
-    if (.agent_policy | type) == "object" then
-      .agent_policy.extra_rounds_used = ((.agent_policy.extra_rounds_used // {}) | del(.[$k]))
-    else . end
-  ' --arg k "$kind" 2>/dev/null || true
-}
-
 BOSS_HEARTBEAT_TICKER_PID=""
 
 heartbeat_ticker_start() {
   local project="$1" hbs wait_s
   [ -z "${BOSS_HEARTBEAT_TICKER_PID:-}" ] || return 0
-  hbs="$(config_agent_json "$project" 2>/dev/null | jq -r '.heartbeat_s // 600' 2>/dev/null || printf 600)"
+  hbs="$(config_chat_json "$project" 2>/dev/null | jq -r '.heartbeat_s // 600' 2>/dev/null || printf 600)"
   case "$hbs" in ''|*[!0-9]*|0) hbs=600 ;; esac
   if [ "$hbs" -le 2 ]; then
     wait_s=0.5
@@ -4295,15 +4247,14 @@ PY
 # Idle, paused, operator-request and quota-wait states stay quiet.
 heartbeat_tick() {
   local project="$1" child_pid="${2:-}" child_started_ms="${3:-}"
-  local cfg agent heartbeat_s state active phase status paused pending qwait stop_req
+  local cfg heartbeat_s state active phase status paused pending qwait stop_req
   local phase_started phase_started_ms now_ms_val elapsed_ms interval_ms slot
   local state_file journal_file journal_info state_info test_op test_json test_log test_log_info
   local test_tail suite_lock suite_held=false holder='null' worker_json pane_id tab_id agent_st tab_live=false
   local child_alive=false child_stat snapshot summary
   [ -n "$project" ] || return 0
   cfg="$(config_json "$project" 2>/dev/null)" || return 0
-  agent="$(config_agent_json "$project" "$cfg" 2>/dev/null || true)"
-  heartbeat_s="$(printf '%s' "$agent" | jq -r '.heartbeat_s // 600' 2>/dev/null || printf 600)"
+  heartbeat_s="$(config_chat_json "$project" "$cfg" 2>/dev/null | jq -r '.heartbeat_s // 600' 2>/dev/null || printf 600)"
   case "$heartbeat_s" in ''|*[!0-9]*|0) heartbeat_s=600 ;; esac
   state="$(state_read_json "$project")"
   active="$(printf '%s' "$state" | jq -r '.active_change // .active.change // empty' 2>/dev/null || true)"
@@ -4319,7 +4270,7 @@ heartbeat_tick() {
   [ "$qwait" = "null" ] || return 0
   [ "$stop_req" != "true" ] || return 0
   case "$status" in
-    idle|paused|waiting_quota|waiting_request|stopped|failed|queue_drained) return 0 ;;
+    idle|paused|waiting_quota|waiting_request|waiting_chat_session|stopped|failed|queue_drained) return 0 ;;
   esac
   phase_started="$(printf '%s' "$state" | jq -r '.phase_started_at // .active.phase_started_at // .active.started_at // .started_at // empty' 2>/dev/null || true)"
   [ -n "$phase_started" ] || return 0
@@ -4413,7 +4364,8 @@ operator_request_actionable() {
   case "${1:-}" in
     tests_failed|review_findings|prompt_failed|worker_settle_unavailable|\
     worker_settle_timeout|model_mismatch|dirty_workspace|snapshot_error|\
-    archive_failed|artifacts_missing|review_unverifiable|test_recovery_required) return 0 ;;
+    archive_failed|artifacts_missing|review_unverifiable|test_recovery_required|\
+    commit_failed|worker_question) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -4467,7 +4419,6 @@ budget_override_clear_kind() {
   local project="$1" kind="$2" reason="$3" state old at
   state="$(state_read_json "$project")"
   old="$(printf '%s' "$state" | jq -c --arg k "$kind" '.budget_overrides[$k] // null' 2>/dev/null || printf 'null')"
-  agent_policy_reset_budget_window "$project" "$kind"
   [ -n "$old" ] && [ "$old" != "null" ] || return 0
   at="$(now_iso)"
   state_update "$project" '.budget_overrides = ((.budget_overrides // {}) | del(.[$k])) | .updated_at = $at' --arg k "$kind" --arg at "$at"
@@ -4478,11 +4429,6 @@ budget_overrides_clear_all() {
   local project="$1" reason="$2" state old at
   state="$(state_read_json "$project")"
   old="$(printf '%s' "$state" | jq -c '.budget_overrides // {}' 2>/dev/null || printf '{}')"
-  state_update "$project" '
-    if (.agent_policy | type) == "object" then
-      .agent_policy.extra_rounds_used = {}
-    else . end
-  ' 2>/dev/null || true
   [ -n "$old" ] && [ "$old" != "{}" ] && [ "$old" != "null" ] || return 0
   at="$(now_iso)"
   state_update "$project" '.budget_overrides = {} | .updated_at = $at' --arg at "$at"
@@ -4490,7 +4436,7 @@ budget_overrides_clear_all() {
 }
 
 operator_request_choices_json() {
-  local kind="$1" id="$2" context="${3:-{}}"
+  local kind="$1" id="$2" context="${3:-}"
   local base counter effective extra budget_name retry_desc paths
   if operator_request_is_budget "$kind"; then
     base="$(printf '%s' "$context" | jq -r '.configured_limit // .base_limit // empty' 2>/dev/null || true)"
@@ -4518,7 +4464,16 @@ operator_request_choices_json() {
       ]'
     return 0
   fi
+  [ -n "$context" ] || context='{}'
+  if [ "$kind" = "worker_question" ]; then
+    jq -c '[.questions[] | {id: .id, label: ("Answer: " + .question),
+      description: ("[" + .category + "] options: " + (if (.options | length) > 0 then (.options | join(" | ")) else "free text" end)
+        + "; recommendation: " + (.recommendation // "none")),
+      command: ("boss answer " + .id + " <option number or text> --source operator")}]' <<<"$context"
+    return 0
+  fi
   case "$kind" in
+    commit_failed) retry_desc="After removing what rejected the commit (see the hook output), record retry and run boss resume to commit again." ;;
     dirty_workspace)
       paths="$(printf '%s' "$context" | jq -r '(.paths // []) | join(", ")' 2>/dev/null || true)"
       retry_desc="After cleaning, stashing or committing the listed unrelated paths${paths:+ ($paths)}, record retry and run boss resume to continue."
@@ -4580,7 +4535,8 @@ operator_request_create() {
      phase: (if $phase == "" then null else $phase end),
      reason: $reason, created_at: $at, created_at_ms: $created_ms,
      choices: $choices, context: $context, answer: null,
-     answer_command: ("boss answer " + $id + " <choice> [--extra-rounds <n>]"),
+     answer_command: (if $kind == "worker_question" then "boss answer <question-id> <option number or text>"
+       else "boss answer " + $id + " <choice> [--extra-rounds <n>]" end),
      resume_command: "boss resume",
      consumes_with: "boss resume consumes the recorded answer"}')"
   state_update "$project" '
@@ -4614,6 +4570,7 @@ operator_request_create() {
         change: (if $change == "" then null else $change end),
         phase: (if $phase == "" then null else $phase end),
         choices: $choices, context: $context}')" || true
+  chat_request_message "$project" "$req" || true
   printf '%s' "$state" | jq -c '.pending_request'
 }
 
@@ -4644,7 +4601,7 @@ operator_request_resolve_on_resume() {
     answer="$(jq -nc --arg c "$choice" --arg src "$source" --arg at "$at" '{choice: $c, source: $src, answered_at: $at}')"
   else
     choice="$(printf '%s' "$answer" | jq -r '.choice // empty')"
-    source="$(printf '%s' "$answer" | jq -r '.source // "answer"')"
+    source="$(printf '%s' "$answer" | jq -r '.source // "operator"')"
     extra="$(printf '%s' "$answer" | jq -r 'if has("extra_rounds") and .extra_rounds != null then (.extra_rounds | tostring) else "" end')"
   fi
   case "$choice" in
@@ -4690,8 +4647,7 @@ operator_request_resolve_on_resume() {
         | (if $budget_kind then .budget_overrides = ((.budget_overrides // {}) | del(.[$kind])) else . end)
         | .updated_at = $at
       ' --argjson req "$resolved_req" --arg kind "$kind" --argjson budget_kind "$(operator_request_is_budget "$kind" && printf true || printf false)" --arg at "$at" || return 1
-      agent_policy_reset_budget_window "$project" "$kind"
-      if [ "$old_override" != "null" ]; then
+          if [ "$old_override" != "null" ]; then
         journal_budget_override_cleared "$project" "$kind" "$old_override" "inspect"
       fi
       journal_append "$project" "operator request $request_id consumed: choice=inspect (source $source); outcome operator_inspect; loop stays paused"
@@ -4724,8 +4680,7 @@ operator_request_resolve_on_resume() {
         | .last_request = $req
         | .updated_at = $at
       ' --arg p "$phase_dest" --arg kind "$kind" --argjson req "$resolved_req" --arg at "$at" || return 1
-      agent_policy_reset_budget_window "$project" "$kind"
-      if [ "$old_override" != "null" ]; then
+          if [ "$old_override" != "null" ]; then
         journal_budget_override_cleared "$project" "$kind" "$old_override" "fresh continue"
       fi
       if [ "$(printf '%s' "$pending" | jq -r '.answer // "null"')" = "null" ]; then
@@ -4800,7 +4755,6 @@ operator_cancel_pending_and_overrides() {
          | .pending_request = null
        else . end)
     | .budget_overrides = {}
-    | (if (.agent_policy | type) == "object" then .agent_policy.extra_rounds_used = {} else . end)
     | .updated_at = $at
   ' --arg at "$at" || return 1
   if [ -n "$pending" ] && [ "$pending" != "null" ]; then
@@ -5346,8 +5300,16 @@ git_ensure_change_branch() {
   printf '%s\n' "$branch"
 }
 
+# git_commit_error_text <project> -- output of the last rejected commit, for
+# example of a commit hook.
+git_commit_error_text() {
+  tail -n 40 "$(state_dir_for "$1")/commit-error.log" 2>/dev/null | tail -c 3000
+}
+
 git_commit_all() {
-  local project="$1" message="$2" sha
+  local project="$1" message="$2" sha err_file
+  err_file="$(state_dir_for "$project")/commit-error.log"
+  mkdir -p "$(dirname "$err_file")" 2>/dev/null || true
   git -C "$project" add -A -- . >/dev/null 2>&1 || true
   # Project-local boss state and operator config are never committed.
   git -C "$project" reset -q HEAD -- .boss boss.toml >/dev/null 2>&1 || true
@@ -5357,9 +5319,10 @@ git_commit_all() {
   fi
   if ! git -C "$project" -c user.name="${BOSS_GIT_AUTHOR_NAME:-boss}" \
       -c user.email="${BOSS_GIT_AUTHOR_EMAIL:-boss@localhost}" \
-      commit -qm "$message" >/dev/null 2>&1; then
+      commit -qm "$message" >"$err_file" 2>&1; then
     return 1
   fi
+  rm -f "$err_file"
   sha="$(git -C "$project" rev-parse HEAD 2>/dev/null || true)"
   printf '%s\n' "$sha"
 }

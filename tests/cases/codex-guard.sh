@@ -12,7 +12,7 @@ check_eq "codex settle: default quiet window is meaningful" "15000" "$codex_defa
 # old behavior paused with artifacts_missing immediately after Herdr idle.
 new_stub_state codex-settle-early
 P_CSE="$TMP/proj-codex-settle-early"
-make_project "$P_CSE" "" $'[roles]\nplan = "codex"\napply = "claude"\nboss = "opencode"'
+make_project "$P_CSE" "" $'[roles]\nplan = "codex"\napply = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_CSE/boss.toml"
 printf -- '- [ ] codex-early — pending\n' >"$P_CSE/openspec/queue.md"
 mkdir -p "$STUB/codex-early/2026/12/22"
@@ -64,7 +64,7 @@ check_eq "codex settle early: artifact guard ready" "artifacts_ready" "$(jq -r '
 # A genuinely quiet Codex turn still settles normally after the quiet window.
 new_stub_state codex-settle-quiet
 P_CSQ="$TMP/proj-codex-settle-quiet"
-make_project "$P_CSQ" "" $'[roles]\nplan = "codex"\napply = "claude"\nboss = "opencode"'
+make_project "$P_CSQ" "" $'[roles]\nplan = "codex"\napply = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_CSQ/boss.toml"
 printf -- '- [ ] codex-quiet — pending\n' >"$P_CSQ/openspec/queue.md"
 mkdir -p "$STUB/codex-quiet/2026/12/22"
@@ -81,7 +81,7 @@ check_contains "codex settle quiet: journal evidence" "Codex worker settle evide
 # inventing evidence; the artifact guard still pauses for missing artifacts.
 new_stub_state codex-settle-unreadable
 P_CSU="$TMP/proj-codex-settle-unreadable"
-make_project "$P_CSU" "" $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_CSU" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 printf -- '- [ ] codex-unread — pending\n' >"$P_CSU/openspec/queue.md"
 out="$(HERDR_NO_ARTIFACTS=1 HERDR_STUB_SESSION_ID=ses-unread \
   BOSS_CODEX_SESSIONS_DIR="$STUB/no-codex-sessions" \
@@ -98,7 +98,7 @@ check_contains "codex settle unreadable: journal fallback" "Codex worker settle 
 # fallback only applies after Herdr is terminal.
 new_stub_state codex-unreadable-working
 P_CUW="$TMP/proj-codex-unreadable-working"
-make_project "$P_CUW" "" $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_CUW" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 printf -- '- [ ] codex-working — pending\n' >"$P_CUW/openspec/queue.md"
 cat >"$STUB/codex-working-hook.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -123,7 +123,7 @@ check_eq "codex unreadable working: active change preserved" "codex-working" "$(
 # existing named settle-timeout outcome.
 new_stub_state codex-settle-stuck
 P_CSS="$TMP/proj-codex-settle-stuck"
-make_project "$P_CSS" "" $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_CSS" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 printf -- '- [ ] codex-stuck — pending\n' >"$P_CSS/openspec/queue.md"
 mkdir -p "$STUB/codex-stuck/2026/12/22"
 STUCK_SESSION="$STUB/codex-stuck/2026/12/22/rollout-ses-stuck.jsonl"
@@ -376,7 +376,7 @@ check_eq "artifact guard deadline: extension recorded within cap" "true" \
 # outcome through the explore branch, preserving the active change.
 new_stub_state artifact-guard-timeout
 P_AGT="$TMP/proj-artifact-guard-timeout"
-make_project "$P_AGT" "" $'[roles]\nplan = "claude"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_AGT" "" $'[roles]\nplan = "claude"\napply = "opencode"'
 printf -- '- [ ] guard-timeout — pending\n' >"$P_AGT/openspec/queue.md"
 cat >"$STUB/guard-timeout-hook.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -413,7 +413,7 @@ check_contains "artifact guard timeout: journal outcome" "artifact guard for gua
 # artifacts_missing and carries the guard evidence in the request context.
 new_stub_state artifact-guard-missing
 P_AGM="$TMP/proj-artifact-guard-missing"
-make_project "$P_AGM" "" $'[roles]\nplan = "codex"\napply = "opencode"\nboss = "opencode"'
+make_project "$P_AGM" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 printf -- '- [ ] guard-missing — pending\n' >"$P_AGM/openspec/queue.md"
 out="$(HERDR_NO_ARTIFACTS=1 HERDR_STUB_SESSION_ID=ses-missing \
   BOSS_CODEX_SESSIONS_DIR="$STUB/no-codex-sessions" \
