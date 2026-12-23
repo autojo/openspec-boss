@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The runtime is tested on Linux.
+
+jobs:
+  checks:
+    name: static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck jq
+
+      - name: Bash syntax
+        run: |
+          for f in runtime/bin/* scripts/*.sh install.sh tests/run.sh tests/lib.sh tests/cases/*.sh; do
+            bash -n "$f"
+          done
+
+      - name: Python syntax
+        run: python3 -m py_compile runtime/lib/boss_model.py runtime/lib/boss_state.py
+
+      - name: shellcheck
+        run: shellcheck -S warning runtime/bin/* scripts/*.sh install.sh tests/run.sh tests/lib.sh tests/cases/*.sh
+
+      - name: Test shard coverage
+        run: ./scripts/check-test-shards.sh
+
+      - name: Runtime manifest
+        run: ./scripts/runtime-manifest.sh --verify
+
+      - name: Command wrappers are current
+        run: ./scripts/gen-commands.sh --check
+
+      - name: OpenSpec instruction files are current
+        run: ./scripts/check-generated.sh
+
+  tests:
+    name: tests (${{ matrix.shard.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - name: shard-1
+            cases: "agent-events docs-contracts orchestrator quota-runtime request-lifecycle"
+          - name: shard-2
+            cases: "operator-requests quota-gating surfaces-archive worker-resilience workers-models"
+          - name: shard-3
+            cases: "codex-guard opencode-history opencode-model-pin opencode-runtime release-limits supervisor"
+          - name: shard-4
+            cases: "config-status dirty-guards lifecycle opencode-settlement queue-overrides quota-core"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Report bash and tool versions
+        run: |
+          bash --version | head -1
+          jq --version
+          python3 --version
+
+      - name: Regression shard
+        # The suite prints one 'FAIL: <name>' line per failed check. Surface
+        # them as annotations, so the failing checks are visible on the run page
+        # without downloading the log.
+        run: |
+          set +e
+          ./tests/run.sh --jobs 1 --only ${{ matrix.shard.cases }} 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          rc="${PIPESTATUS[0]}"
+          bash scripts/ci-test-annotations.sh "$rc" "$RUNNER_TEMP/tests.log"
+          exit "$rc"

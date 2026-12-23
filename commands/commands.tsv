@@ -1,0 +1,20 @@
+init	Create a project-local gitignored boss.toml template	Run `boss init $ARGUMENTS` and summarize the generated project configuration for the user. On error, report the error message from stderr.
+run	Start or resume the autonomous OpenSpec change loop	Run `boss run $ARGUMENTS` and summarize the loop result JSON for the user (status, active change, phase, archived changes). On error, report the error message from stderr.
+stop	Stop the autonomous loop at the next safe boundary	Run `boss stop $ARGUMENTS` and report whether it is still stopping or the project is already paused. Use `boss status` to confirm shutdown. On error, report the error message from stderr.
+resume	Resume a paused or stopped autonomous loop	Run `boss resume $ARGUMENTS` and summarize the loop result JSON for the user. On error, report the error message from stderr.
+status	Show the active change, phase, branch, worker, tests, review, queue and journal	Run `boss status $ARGUMENTS` and summarize the project state for the user. On error, report the error message from stderr.
+events	Show the transition event feed and unread count	Run `boss events $ARGUMENTS` and summarize the latest events and unread count for the user. On error, report the error message from stderr.
+supervise	Run the long-lived foreground supervisor for a project	Run `boss supervise $ARGUMENTS` in a persistent foreground tab and summarize the supervisor lifecycle; this command stays alive until stopped. On error, report the error message from stderr.
+queue	View, edit or run the project change queue	Run `boss queue $ARGUMENTS`. For `run`, report the actual run state and Herdr status tab or tab error. For other subcommands, summarize the queue. On error, report the runtime error.
+goal	Show or set the optional short project goal	Run `boss goal $ARGUMENTS` and summarize the goal for the user. On error, report the error message from stderr.
+journal	Append to or view the project loop journal	Run `boss journal $ARGUMENTS` and summarize the journal for the user. On error, report the error message from stderr.
+dispatch	Start the apply of one OpenSpec change in the project checkout	Run `boss dispatch $ARGUMENTS` and summarize the result JSON for the user (change, runner, agent, model, pane/tab). On error, report the error message from stderr.
+plan	Start an exploration/planning worker for one change	Run `boss plan start $ARGUMENTS` and summarize the result JSON for the user. On error, report the error message from stderr.
+session	Start a boss session tab in the project workspace	Run `boss session $ARGUMENTS` and summarize the result JSON for the user (project, workspace, agent, pane/tab, status). On error, report the error message from stderr.
+review	Run or start the optional independent review	Run `boss review $ARGUMENTS --json` and summarize the review verdict and findings for the user. On error, report the error message from stderr.
+test	Run the configured hard test gate under the suite lock	Run `boss test $ARGUMENTS --json` and summarize the test result, executed count and log for the user. On error, report the error message from stderr.
+run-locked	Run a heavy command under the shared suite lock	Run `boss run-locked $ARGUMENTS` and summarize the result for the user. On error, report the error message from stderr.
+doctor	Check project config and native harness prerequisites	Run `boss doctor $ARGUMENTS --json` and summarize each check for the user. On error, report the error message from stderr.
+config	Print the validated project boss.toml as JSON	Run `boss config-json $ARGUMENTS` and summarize the project configuration for the user. On error, report the error message from stderr.
+model	List runner model metadata or check one runner	Run `boss model $ARGUMENTS` and summarize the runner metadata for the user. On error, report the error message from stderr.
+skills	Show where project and global agent skills live	Run `boss skills dir $ARGUMENTS` and summarize the skill directories for the user. On error, report the error message from stderr.

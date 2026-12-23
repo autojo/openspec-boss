@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Regression case: docs-contracts
+# shellcheck source=../lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)/lib.sh"
+
+# 29. Skill, docs and release metadata contracts.
+skill_op="$(cat "$ROOT/boss/SKILL.md")"
+check_contains "or skill: section" "## Operator requests" "$skill_op"
+check_contains "or skill: pending request" "pending operator request" "$skill_op"
+check_contains "or skill: stop kind" "stop kind" "$skill_op"
+check_contains "or skill: reason" "reason" "$skill_op"
+check_contains "or skill: tailored choices" "all tailored choices" "$skill_op"
+check_contains "or skill: answer command" "boss answer <id> <choice>" "$skill_op"
+check_contains "or skill: resume command" "boss resume" "$skill_op"
+check_contains "or skill: wait for operator" "Wait for the operator's own decision" "$skill_op"
+check_contains "or skill: never answer" "Never answer" "$skill_op"
+check_contains "or skill: never modify limits" "Never modify \`[limits]\`" "$skill_op"
+check_contains "or skill: continue-extra" "continue-extra" "$skill_op"
+check_contains "or skill: current window" "only for the current window" "$skill_op"
+check_not_contains "or skill: no automatic answer instruction" "automatically answer" "$skill_op"
+check_not_contains "or skill: no automatic resume instruction" "automatically resume the paused loop" "$skill_op"
+check_not_contains "or skill: no config edit instruction" "edit \`[limits]\` in \`boss.toml\` to unblock" "$skill_op"
+readme_op="$(cat "$ROOT/README.md")"
+check_contains "or docs: README request command" "boss request [--project <path>] [--json]" "$readme_op"
+check_contains "or docs: README answer command" "boss answer <id> <choice> [--extra-rounds <n>]" "$readme_op"
+check_contains "or docs: README pending_request" "pending_request" "$readme_op"
+check_contains "or docs: README budget_overrides" "budget_overrides" "$readme_op"
+check_contains "or docs: README continue-extra" "continue-extra" "$readme_op"
+check_contains "or docs: README current window only" "only for the current window" "$readme_op"
+check_contains "or docs: README request lifecycle" "pending_operator_request" "$readme_op"
+check_contains "or docs: README stop cancels" "cancels an open request" "$readme_op"
+check_contains "or docs: README runtime file" "boss-request.sh" "$readme_op"
+changelog_op="$(cat "$ROOT/CHANGELOG.md")"
+check_contains "or changelog: release heading" "## 2.3.0" "$changelog_op"
+check_contains "or changelog: operator requests" "operator request" "$changelog_op"
+check_contains "or changelog: continue-extra" "continue-extra" "$changelog_op"
+check_contains "or changelog: budget_overrides" "budget_overrides" "$changelog_op"
+check_contains "or changelog: version" "\`BOSS_VERSION\` is \`2.3.0\`" "$changelog_op"
+
+
+# 35. Supervisor skill/docs/wrapper/installer contracts.
+skill_sup="$(cat "$ROOT/boss/SKILL.md")"
+check_contains "queue skill: natural-language entry" "Nutze den Boss-Skill und arbeite die Queue ab" "$skill_sup"
+check_contains "queue skill: direct queue command" 'boss queue run --json' "$skill_sup"
+check_contains "queue skill: reports status tab" "Herdr status tab" "$skill_sup"
+check_contains "queue wrapper: reports existing run or tab error" "actual run state" "$(cat "$ROOT/commands/opencode/boss-queue.md")"
+check_contains "sup skill: foreground command" "boss supervise --project <path>" "$skill_sup"
+check_contains "sup skill: persistent Herdr tab" "persistent Herdr tab" "$skill_sup"
+check_contains "sup skill: automatic answer continuation" "automatically" "$skill_sup"
+check_contains "sup skill: stop both" "boss stop" "$skill_sup"
+check_contains "sup skill: dispatch boundary" "one-shot manual" "$skill_sup"
+readme_sup="$(cat "$ROOT/README.md")"
+check_contains "sup docs: README supervise command" "boss supervise [--project <path>]" "$readme_sup"
+check_contains "sup docs: README auto resume" "without a manual \`boss resume\`" "$readme_sup"
+check_contains "sup docs: README supervisor state" ".boss/supervisor.json" "$readme_sup"
+check_contains "sup docs: README boss-supervisor.sh" "boss-supervisor.sh" "$readme_sup"
+check_contains "sup docs: README manual dispatch" "one-shot manual" "$readme_sup"
+changelog_sup="$(cat "$ROOT/CHANGELOG.md")"
+check_contains "sup changelog: 2.4.0 heading" "## 2.4.0" "$changelog_sup"
+check_contains "sup changelog: supervisor" "boss supervise" "$changelog_sup"
+check_contains "sup changelog: version" "\`BOSS_VERSION\` is \`2.4.0\`" "$changelog_sup"
+check_eq "sup wrapper: opencode supervise" "present" "$([ -f "$ROOT/commands/opencode/boss-supervise.md" ] && echo present || echo absent)"
+check_eq "sup wrapper: claude supervise" "present" "$([ -f "$ROOT/commands/claude/boss/supervise.md" ] && echo present || echo absent)"
+check_contains "sup installer: includes supervisor module" "boss-supervisor.sh" "$(cat "$ROOT/install.sh")"
+
+# 36. Gate evidence and reviewer scope contracts.
+skill_gate="$(cat "$ROOT/boss/SKILL.md")"
+check_contains "gate skill: single full suite per tested commit" \
+  "single full acceptance-suite run" "$skill_gate"
+check_contains "gate skill: runtime owns gate" \
+  "runtime gate is the" "$skill_gate"
+check_contains "gate skill: reviewer consumes gate evidence" \
+  "the reviewer consumes that evidence plus" "$skill_gate"
+check_contains "gate skill: reviewer targeted checks and mutations" \
+  "targeted checks and mutations" "$skill_gate"
+check_contains "gate skill: project instructions do not override" \
+  "do not override this runtime gate boundary" "$skill_gate"
+check_contains "gate skill: workers or reviewers addressed" \
+  "from a worker or reviewer" "$skill_gate"
+check_contains "gate skill: tested_sha binding" "tested_sha" "$skill_gate"
+check_contains "gate skill: missing evidence finding" \
+  "a finding instead of rerunning the full suite" "$skill_gate"
+check_contains "gate skill: evidence plausibility" \
+  "assesses the plausibility of the supplied gate evidence" "$skill_gate"
+readme_gate="$(cat "$ROOT/README.md")"
+check_contains "gate docs: single full suite per tested commit" \
+  "single full acceptance-suite run" "$readme_gate"
+check_contains "gate docs: tested_sha binding" "tested_sha" "$readme_gate"
+check_contains "gate docs: active mirror" "active.last_test" "$readme_gate"
+check_contains "gate docs: verified gate evidence" "verified gate evidence" "$readme_gate"
+check_contains "gate docs: reviewer does not rerun" "instead of rerunning the" "$readme_gate"
+check_contains "gate docs: project AGENTS override" "AGENTS.md" "$readme_gate"
+check_contains "gate docs: targeted diagnostics and mutations" \
+  "diagnostics, mutations and typecheck/lint/build" "$readme_gate"
+check_contains "gate docs: missing evidence becomes finding" \
+  "report that as a finding" "$readme_gate"
+check_contains "gate docs: evidence plausibility" \
+  "evidence plausibility" "$readme_gate"
+check_contains "gate docs: workers or reviewers addressed" \
+  "from workers or reviewers" "$readme_gate"
+changelog_gate="$(cat "$ROOT/CHANGELOG.md")"
+check_contains "gate changelog: 2.14.0 heading" "## 2.14.0" "$changelog_gate"
+check_contains "gate changelog: tested_sha" "tested_sha" "$changelog_gate"
+check_contains "gate changelog: review prompt scope" "full configured acceptance suite" "$changelog_gate"
+check_contains "gate changelog: version" "\`BOSS_VERSION\` is \`2.14.0\`" "$changelog_gate"
+check_contains "gate changelog: 2.13.0 heading retained" "## 2.13.0" "$changelog_gate"
+
+finish_case

@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.boss/
+boss.toml
+
+# OpenSpec change work areas and review artifacts stay local
+openspec/changes/
+openspec/parked-changes/
+openspec/journal.md
+openspec/queue.md
+openspec/reviews/
+reviews/

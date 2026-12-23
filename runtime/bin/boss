@@ -1,0 +1,307 @@
+#!/usr/bin/env bash
+# boss -- one autonomous OpenSpec change loop per project.
+# Subcommands: init, config-json, run, stop, resume, status, request, answer,
+# queue, goal, journal, dispatch, plan, session, review, test, run-locked,
+# doctor, model, skills, --version, --help.
+
+set -u
+
+BOSS_SELF="${BASH_SOURCE[0]}"
+while [ -L "$BOSS_SELF" ]; do
+  BOSS_LINK="$(readlink "$BOSS_SELF" 2>/dev/null)" || break
+  case "$BOSS_LINK" in
+    /*) BOSS_SELF="$BOSS_LINK" ;;
+    *) BOSS_SELF="$(dirname "$BOSS_SELF")/$BOSS_LINK" ;;
+  esac
+done
+BOSS_LIB_DIR="$(cd "$(dirname "$BOSS_SELF")" && pwd -P)" || exit 1
+BOSS_CONFIG_CACHE_FILE="$(umask 077; mktemp "${TMPDIR:-/tmp}/boss-config-cache.XXXXXX" 2>/dev/null || true)"
+# shellcheck source=./boss-lib.sh
+. "$BOSS_LIB_DIR/boss-lib.sh"
+# shellcheck disable=SC2034  # shared global, read by the library helpers
+BIN_DIR="$(dirname "$(resolve_path "${BASH_SOURCE[0]}")")"
+
+for _boss_module in apply status review run doctor model test request supervisor agent; do
+  # shellcheck source=./boss-apply.sh
+  . "$BOSS_LIB_DIR/boss-$_boss_module.sh"
+done
+# shellcheck disable=SC2034  # shared global read by the supervisor module
+BOSS_RUNTIME_BIN="$BOSS_LIB_DIR/boss"
+unset _boss_module BOSS_SELF BOSS_LINK BOSS_LIB_DIR
+
+release_project_lock_on_exit() {
+  if [ -n "${BOSS_HEARTBEAT_TICKER_PID:-}" ]; then
+    heartbeat_ticker_stop 2>/dev/null || true
+  fi
+  if [ -n "${BOSS_LOCK_PROJECT:-}" ]; then
+    run_lock_release "$BOSS_LOCK_PROJECT" 2>/dev/null || true
+  fi
+  if [ -n "${BOSS_SUPERVISOR_LOCK_PROJECT:-}" ]; then
+    supervisor_lock_release "$BOSS_SUPERVISOR_LOCK_PROJECT" 2>/dev/null || true
+  fi
+  if [ -n "${BOSS_CONFIG_CACHE_FILE:-}" ]; then
+    rm -f "$BOSS_CONFIG_CACHE_FILE" 2>/dev/null || true
+    BOSS_CONFIG_CACHE_FILE=""
+  fi
+}
+trap release_project_lock_on_exit EXIT
+trap 'release_project_lock_on_exit; trap - EXIT; exit 130' INT
+trap 'release_project_lock_on_exit; trap - EXIT; exit 143' TERM
+trap 'release_project_lock_on_exit; trap - EXIT; exit 129' HUP
+
+usage() {
+  cat >&2 <<'EOF'
+boss -- one serial autonomous OpenSpec change loop per project (see README.md)
+
+Usage:
+  boss init [--project <path>]
+  boss config-json [--project <path>]
+  boss run [--project <path>] [--runner <name>] [--once] [--max-changes <n>] [--json]
+  boss stop [--project <path>] [--json]
+  boss resume [--project <path>] [--runner <name>] [--json]
+  boss status [--project <path>] [--json]
+  boss events [--tail <n>] [--project <path>] [--json] [--ack]
+  boss agent handle <event-id> [--project <path>] [--json]
+  boss process <event-id> [--project <path>] [--json]
+  boss supervise [--project <path>]
+  boss request [--project <path>] [--json]
+  boss answer <id> <choice> [--extra-rounds <n>] [--project <path>] [--json]
+  boss queue [list|next|add <change>|set <change>|remove <change>|run] [--project <path>] [--json]
+  boss queue add <change> [--status pending|done|active] [--plan <runner>] [--apply <runner>] [--review <runner>]
+  boss queue set <change> [--status pending|done|active] [--plan <runner|none>] [--apply <runner|none>] [--review <runner|none>]
+  boss goal [show|set <text>] [--project <path>] [--json]
+  boss journal [--project <path>] [--json] [--tail <n>] [<text>]
+  boss dispatch <change> [--project <path>] [--runner <name>] [--note <text>] [--no-wait]
+  boss plan start <scope> [--project <path>] [--runner <name>] [--prompt <text>] [--json]
+  boss session [--project <path>] [--runner <name>]
+  boss review [start] <change> [--project <path>] [--runner <name>] [--json]
+  boss test [<change>] [--project <path>] [--json]
+  boss run-locked [--project <path>] [--json] -- <command...>
+  boss doctor [--project <path>] [--json] [--fix]
+  boss model list [--project <path>] [--json]
+  boss model check <runner> [--project <path>] [--json]
+  boss skills dir [--project <path>] [--json]
+  boss --version
+  boss --help
+EOF
+  exit 2
+}
+
+config_json_cmd() {
+  local project_name="" arg cfg limits
+  while [ $# -gt 0 ]; do
+    arg="$1"; shift
+    case "$arg" in
+      --project) project_name="${1:-}"; shift ;;
+      -h|--help) usage ;;
+      --*) usage_error "unknown option: $arg" ;;
+      *) usage_error "unexpected argument: $arg" ;;
+    esac
+  done
+  cfg="$(config_json "$project_name")" || return 1
+  limits="$(config_limits_json "$project_name" "$cfg")" || return 1
+  printf '%s' "$cfg" | jq -c --argjson limits "$limits" '.limits = $limits'
+}
+
+# init_template -- generate a project-local boss.toml and gitignore entries.
+# An existing boss.toml is never modified.
+cmd_init() {
+  local project_name="" arg found="" kind project config
+  while [ $# -gt 0 ]; do
+    arg="$1"; shift
+    case "$arg" in
+      --project) project_name="${1:-}"; shift ;;
+      -h|--help) usage ;;
+      --*) usage_error "unknown option: $arg" ;;
+      *) usage_error "unexpected argument: $arg" ;;
+    esac
+  done
+  project="$(resolve_project "$project_name")"
+  config="$(project_config_path "$project")"
+  ensure_project_ignores "$project"
+  if [ -f "$config" ]; then
+    jq -nc --arg project "$project" --arg config "$config" \
+      '{status: "exists", project: $project, config: $config, modified: false, pinned: null, warnings: []}'
+    return 0
+  fi
+  for kind in codex claude opencode; do
+    if command -v "$kind" >/dev/null 2>&1; then
+      found="${found}${found:+ }$kind"
+    fi
+  done
+  if [ -z "$found" ]; then
+    found="opencode"
+  fi
+
+  local apply_kind="" plan_kind="" review_kind="" boss_kind="" first=""
+  for kind in $found; do
+    [ -n "$first" ] || first="$kind"
+    [ "$kind" = "opencode" ] && apply_kind="opencode"
+    [ "$kind" = "codex" ] && plan_kind="codex"
+    [ "$kind" = "claude" ] && review_kind="claude"
+  done
+  [ -n "$apply_kind" ] || apply_kind="$first"
+  [ -n "$plan_kind" ] || plan_kind="$first"
+  boss_kind="$apply_kind"
+  # Review is enabled only when a distinct harness is available; otherwise the
+  # optional review stage stays off.
+  if [ -z "$review_kind" ] || [ "$review_kind" = "$apply_kind" ]; then
+    review_kind=""
+    for kind in $found; do
+      if [ "$kind" != "$apply_kind" ]; then
+        review_kind="$kind"
+        break
+      fi
+    done
+  fi
+
+  {
+    printf '# Project-local boss configuration (generated by boss init).\n'
+    printf '# This file is operator-owned and gitignored; the runtime never rewrites it.\n'
+    printf '# There is no global boss.toml: each project uses only this file.\n\n'
+    printf '[roles]\n'
+    printf 'plan = "%s"\n' "$plan_kind"
+    printf 'apply = "%s"\n' "$apply_kind"
+    [ -n "$review_kind" ] && printf 'review = "%s"\n' "$review_kind"
+    printf 'boss = "%s"\n\n' "$boss_kind"
+    for kind in $found; do
+      printf '[runners.%s]\n' "$kind"
+      printf 'kind = "%s"\n' "$kind"
+      printf '# Pin the model and effort so the boss verifies them after the first answer:\n'
+      printf '# model = "provider/model"\n'
+      printf '# effort = "high"\n'
+      printf 'apply = "%s"\n\n' "$(apply_template_for "$kind")"
+    done
+    printf '# Optional subscription quota guard (defaults shown; unknown data warns and allows work):\n'
+    printf '# [quota]\n'
+    printf '# enabled = true\n'
+    printf '# five_hour_stop_percent = 90\n'
+    printf '# week_stop_percent = 97\n'
+    printf '# poll_s = 60\n'
+    printf '# [quota.claude]\n'
+    printf '# five_hour_stop_percent = 90\n'
+    printf '# week_stop_percent = 97\n'
+    printf '# [quota.codex]\n'
+    printf '# five_hour_stop_percent = 90\n'
+    printf '# week_stop_percent = 97\n\n'
+    printf '# Optional round budgets (defaults shown; env vars override for one process):\n'
+    printf '# [limits]\n'
+    printf '# max_apply_fix_rounds = 3\n'
+    printf '# max_review_rounds = 5\n\n'
+    printf '# Optional extra budget windows per change in a supervised queue run:\n'
+    printf '# [unattended]\n'
+    printf '# extra_test_fix_windows = 0\n'
+    printf '# extra_review_windows = 0\n\n'
+    detect_test_cmd_init "$project"
+  } >"$config" || die_json "config_write" "cannot write $config"
+  ensure_project_ignores "$project"
+  local warnings_json
+  warnings_json='["generated runners are unpinned; set model and effort in boss.toml to pin and verify them"]'
+  printf 'warning: generated runners are unpinned; set model and effort in %s\n' "$config" >&2
+  jq -nc --arg project "$project" --arg config "$config" --arg roles "plan=$plan_kind apply=$apply_kind review=${review_kind:-off} boss=$boss_kind" \
+    --argjson warnings "$warnings_json" \
+    '{status: "created", project: $project, config: $config, modified: true,
+      gitignored: true, pinned: false, warnings: $warnings, roles: $roles}'
+}
+
+detect_test_cmd_init() {
+  local project="$1"
+  if [ -x "$project/tests/run.sh" ]; then
+    printf '[tests]\ncommand = "./tests/run.sh"\ntimeout_s = 300\n'
+  elif [ -f "$project/package.json" ] && jq -e '.scripts.test' "$project/package.json" >/dev/null 2>&1; then
+    printf '[tests]\ncommand = "npm test"\ntimeout_s = 300\n'
+  elif [ -f "$project/pytest.ini" ] || { [ -f "$project/pyproject.toml" ] && grep -q pytest "$project/pyproject.toml" 2>/dev/null; }; then
+    printf '[tests]\ncommand = "pytest"\ntimeout_s = 300\n'
+  elif [ -f "$project/Makefile" ] && grep -qE '^test:' "$project/Makefile" 2>/dev/null; then
+    printf '[tests]\ncommand = "make test"\ntimeout_s = 300\n'
+  fi
+}
+
+removed_command() {
+  die_json "command_removed" "boss $1 was removed in the single-loop runtime; use boss run, boss status, boss stop, boss test, boss doctor, boss session or boss review" \
+    "$(jq -nc --arg c "$1" '{command: $c}')"
+}
+
+cmd_skills() {
+  local sub="${1:-}" project_name="" json_only=0 arg project
+  [ -n "$sub" ] && shift
+  while [ $# -gt 0 ]; do
+    arg="$1"; shift
+    case "$arg" in
+      --project) project_name="${1:-}"; shift ;;
+      --json) json_only=1 ;;
+      -h|--help) usage ;;
+      --*) usage_error "unknown option: $arg" ;;
+      *) usage_error "unexpected argument: $arg" ;;
+    esac
+  done
+  [ "$sub" = "dir" ] || usage_error "usage: boss skills dir [--project <path>] [--json]"
+  project="$(resolve_project "$project_name")"
+  if [ "$json_only" -eq 1 ]; then
+    jq -nc --arg project "$project" \
+      '{project: {dir: ($project + "/.opencode/skills"), claude: ($project + "/.claude/skills")},
+        global: {opencode: ($ENV.HOME + "/.config/opencode/skills"), claude: ($ENV.HOME + "/.claude/skills")}}'
+  else
+    printf 'project opencode: %s/.opencode/skills\n' "$project"
+    printf 'project claude:   %s/.claude/skills\n' "$project"
+    printf 'global opencode:  %s/.config/opencode/skills\n' "$HOME"
+    printf 'global claude:    %s/.claude/skills\n' "$HOME"
+  fi
+}
+
+main() {
+  require_cmd jq
+  case "${1:-}" in
+    init) shift; cmd_init "$@" ;;
+    config-json) shift; config_json_cmd "$@" ;;
+    config) shift; config_json_cmd "$@" ;;
+    run|start|loop) shift; cmd_run "$@" ;;
+    stop) shift; cmd_stop "$@" ;;
+    resume) shift; cmd_resume "$@" ;;
+    status) shift; cmd_status "$@" ;;
+    events) shift; cmd_events "$@" ;;
+    agent) shift; cmd_agent "$@" ;;
+    process) shift; cmd_agent handle "$@" ;;
+    supervise) shift; cmd_supervise "$@" ;;
+    request) shift; cmd_request "$@" ;;
+    answer) shift; cmd_answer "$@" ;;
+    queue) shift; cmd_queue "$@" ;;
+    __queue-view-open) shift; queue_view_open "$@" ;;
+    __queue-view-watch) shift; queue_view_watch "$@" ;;
+    goal) shift; cmd_goal "$@" ;;
+    journal) shift; cmd_journal "$@" ;;
+    dispatch) shift; cmd_dispatch "$@" ;;
+    plan) shift; cmd_plan "$@" ;;
+    session) shift; cmd_session "$@" ;;
+    review) shift; cmd_review "$@" ;;
+    test) shift; cmd_test "$@" ;;
+    run-locked) shift; cmd_run_locked "$@" ;;
+    doctor) shift; cmd_doctor "$@" ;;
+    model) shift; cmd_model "$@" ;;
+    skills) shift; cmd_skills "$@" ;;
+    mission|job|finish|park|retarget|retrigger|interrupt|inbox|reconcile|wait|recover|claim|acp-event)
+      removed_command "$1" ;;
+    -v|--version) boss_version_line ;;
+    -h|--help) usage ;;
+    "") usage ;;
+    *) usage_error "unknown command: ${1:-}" ;;
+  esac
+}
+
+boss_version_line() {
+  local dir="${BIN_DIR:-}" commit=""
+  if [ -n "$dir" ]; then
+    commit="$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || true)"
+    if [ -n "$commit" ] && [ -n "$(git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+      commit="$commit-dirty"
+    fi
+    [ -n "$commit" ] || commit="$(cat "$dir/.boss-runtime-commit" 2>/dev/null || true)"
+  fi
+  if [ -n "$commit" ]; then
+    printf 'boss %s (%s)\n' "$BOSS_VERSION" "$commit"
+  else
+    printf 'boss %s\n' "$BOSS_VERSION"
+  fi
+}
+
+main "$@"
