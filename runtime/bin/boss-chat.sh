@@ -3,9 +3,9 @@
 # boss-chat -- the chat session as boss: binding, inbox messages, worker
 # questions, parking of unanswered changes and change summaries.
 
-chat_file_for() { printf '%s/.boss/chat.json\n' "$1"; }
-chat_waiter_dir_for() { printf '%s/.boss/chat-waiters\n' "$1"; }
-summary_file_for() { printf '%s/.boss/summaries/%s.json\n' "$1" "$(normalize_name "$2")"; }
+chat_file_for() { printf '%s/.boss/chat.json\n' "$(project_home "$1")"; }
+chat_waiter_dir_for() { printf '%s/.boss/chat-waiters\n' "$(project_home "$1")"; }
+summary_file_for() { printf '%s/.boss/summaries/%s.json\n' "$(project_home "$1")" "$(normalize_name "$2")"; }
 
 chat_int_env() {
   case "${1:-}" in ''|*[!0-9]*) printf '%s\n' "$2" ;; *) printf '%s\n' "$1" ;; esac
@@ -115,6 +115,9 @@ chat_notify() {
 # one Herdr notification that names the project.
 chat_session_gone() {
   local project="$1"
+  # A lane never probes the chat session; it reads what the supervisor of the
+  # checkout recorded, so that it holds at the next step boundary too.
+  if project_is_lane "$project"; then lane_home_waits_for_chat "$project"; return $?; fi
   chat_session_probe "$project"
   if [ "$CHAT_PROBE" != "gone" ]; then
     if [ "$(chat_binding_json "$project" | jq -r '.gone_notified // false')" = "true" ]; then
@@ -208,6 +211,7 @@ chat_waiter_live() {
 # is ever typed into the pane. With "final" the caller exits and cannot retry.
 chat_deliver() {
   local project="$1" final="${2:-}" binding id pane kind messages ids text why="" out after stale queued_ids
+  project_is_lane "$project" && return 0
   binding="$(chat_binding_json "$project")"
   pane="$(jq -r '.pane_id // empty' <<<"$binding")"
   [ -n "$pane" ] || return 0
@@ -258,6 +262,11 @@ CHAT_DERIVE_AT=0
 # closed-session check, throttled. Returns 0 while the bound session is gone.
 chat_tick() {
   local project="$1" now
+  if project_is_lane "$project"; then
+    # Cheap: the supervisor of the checkout recorded whether the session is gone.
+    lane_home_waits_for_chat "$project" && return 0
+    return 1
+  fi
   now="$(now_ms)"
   if [ $((now - CHAT_TICK_AT)) -ge "$(chat_int_env "${BOSS_CHAT_POLL_MS:-}" 3000)" ]; then
     CHAT_TICK_AT="$now"
@@ -274,6 +283,8 @@ chat_tick() {
 
 chat_queue_empty_message() {
   local project="$1" state count
+  project_is_lane "$project" && return 0
+  lanes_busy "$project" && return 0
   state="$(state_read_json "$project")"
   jq -e '((.parked // []) | length) == 0 and (.pending_request // null) == null' <<<"$state" >/dev/null || return 0
   count="$(jq -r '.archived_total // 0' <<<"$state")"
@@ -382,7 +393,9 @@ chat_binding_note() {
 chat_supervisor_launch() {
   local project="$1" binding tab pane ws created cmd
   binding="$(chat_binding_json "$project")"
-  cmd="$(printf 'bash %q supervise --project %q' "$BOSS_RUNTIME_BIN" "$project")"
+  # The supervisor of a project never inherits a queue run: with one, no change
+  # would run in its own worktree.
+  cmd="$(printf 'env -u BOSS_QUEUE_RUN_ID -u BOSS_QUEUE_LAUNCH_ID bash %q supervise --project %q' "$BOSS_RUNTIME_BIN" "$project")"
   if [ "${HERDR_ENV:-}" = "1" ] && command -v herdr >/dev/null 2>&1; then
     tab="$(jq -r '.supervisor_tab // empty' <<<"$binding")"
     pane="$(jq -r '.supervisor_pane // empty' <<<"$binding")"
@@ -402,10 +415,11 @@ chat_supervisor_launch() {
     fi
   fi
   python3 - "$BOSS_RUNTIME_BIN" "$project" <<'PY' || return 1
-import subprocess, sys
+import os, subprocess, sys
 binary, project = sys.argv[1:3]
+env = {k: v for k, v in os.environ.items() if k not in ("BOSS_QUEUE_RUN_ID", "BOSS_QUEUE_LAUNCH_ID")}
 with open(project + "/.boss/supervisor-start.log", "w") as log:
-    subprocess.Popen(["bash", binary, "supervise", "--project", project], cwd=project,
+    subprocess.Popen(["bash", binary, "supervise", "--project", project], cwd=project, env=env,
                      start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 PY
   printf 'detached\n'
@@ -545,13 +559,13 @@ cmd_ask() {
     ((.question_seq // 0) + 1) as $n
     | .question_seq = $n
     | (($q.manual and (.plan_ahead.change // "") == $q.change)) as $ahead
-    | ($q + {id: ("q-\($n)-\($q.asked_at_s)"), token: $token, phase: (if $q.manual then "plan" else .phase end),
+    | ($q + {id: ("q-\($lp)\($n)-\($q.asked_at_s)"), token: $token, phase: (if $q.manual then "plan" else .phase end),
              ahead: $ahead,
              what: (if $ahead then (.plan_ahead.step | if . == "explore" or . == "clarify" then "explore" else "propose" end) else (.worker_turn.what // "apply") end),
              role: (if $ahead then "plan" else (.worker_turn.role // "apply") end)}) as $new
     | .questions = ((.questions // []) + [$new])
     | .updated_at = $q.asked_at
-  ' --argjson q "$record" --arg token "$$-$(now_ms)" ||
+  ' --argjson q "$record" --arg token "$$-$(now_ms)" --arg lp "$(lane_id_part "$project")" ||
     die_json "state_write_failed" "could not record the question in $project"
   record="$(state_read_json "$project" | jq -c --arg q "$question" --arg c "$change" '[.questions[] | select(.question == $q and .change == $c)] | last')"
   id="$(jq -r '.id // empty' <<<"$record")"
@@ -762,6 +776,8 @@ questions_apply_deadline() {
 
 chat_other_work_ready() {
   local project="$1" active="$2" queued
+  # With parallel changes the lanes take the other work; nothing is parked.
+  if lanes_mode "$project"; then return 1; fi
   [ -z "$(parked_ready_change "$project")" ] || return 0
   queued="$(next_change_for_excluding "$project" "$active" queue)"
   [ -z "$queued" ] || return 0
@@ -769,7 +785,7 @@ chat_other_work_ready() {
   return 1
 }
 
-# question_park_due <project> -- true when the active change waits for the
+# question_park_due <project> [timing] -- true when the active change waits for the
 # operator and the project rule says that the queue goes on without it.
 question_park_due() {
   local project="$1" cfg state open active now
@@ -791,7 +807,7 @@ question_park_due() {
   # A short grace lets the session answer from goal or specs before the switch.
   jq -e --argjson now "$now" --argjson s "$(chat_int_env "${BOSS_PARK_GRACE_S:-}" 120)" \
     'any(.[]; ($now - .asked_at_s) >= $s)' <<<"$open" >/dev/null || return 1
-  chat_other_work_ready "$project" "$active"
+  [ "${2:-}" = "timing" ] || chat_other_work_ready "$project" "$active"
 }
 
 # parked_ready_change <project> -- first parked change without open questions.

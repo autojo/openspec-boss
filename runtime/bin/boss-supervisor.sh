@@ -209,9 +209,13 @@ PY
 
 supervisor_has_work() {
   local project="$1" state="$2" active next
+  # A lane has exactly one change and works until it is archived.
+  if project_is_lane "$project"; then lane_done "$project" && return 1; return 0; fi
   active="$(printf '%s' "$state" | jq -r '.active_change // .active.change // empty' 2>/dev/null || true)"
   [ -n "$active" ] && return 0
   [ -n "$(parked_ready_change "$project")" ] && return 0
+  # With lanes the queue belongs to the scheduler, not to the checkout's loop.
+  if lanes_mode "$project"; then return 1; fi
   next="$(queue_next_change "$project" 2>/dev/null || true)"
   [ -n "$next" ] && return 0
   return 1
@@ -358,10 +362,16 @@ cmd_supervise() {
   journal_append "$project" "supervisor started (pid $$)"
   supervisor_log_append "$project" "supervisor started pid=$$ project=$project"
   trap 'supervisor_signal_stop' INT TERM HUP
+  if ! project_is_lane "$project"; then lane_release_holds "$project"; lane_retry_failed "$project"; fi
   while :; do
     if supervisor_stop_requested "$project"; then
       supervisor_finish_stop "$project"
       return $?
+    fi
+    if project_is_lane "$project" && lane_done "$project"; then
+      supervisor_state_update "$project" '.status = "lane_done" | .child_pid = null | .child_mode = null | .updated_at = $at' --arg at "$(now_iso)" || true
+      journal_append "$project" "lane supervisor ended: the change is archived"
+      return 0
     fi
     if chat_tick "$project"; then
       if [ "$chat_wait_logged" -eq 0 ]; then
@@ -379,6 +389,7 @@ cmd_supervise() {
       wait_logged_id=""
       idle_logged=0
     fi
+    lanes_tick "$project" || true
     state="$(state_read_json "$project")"
     pending="$(printf '%s' "$state" | jq -c '.pending_request // null' 2>/dev/null || printf 'null')"
     if [ -n "$pending" ] && [ "$pending" != "null" ]; then
@@ -425,6 +436,17 @@ cmd_supervise() {
       elif [ "$supervision_mode" = "queue" ] || supervisor_has_work "$project" "$state"; then
         idle_logged=0
         mode="run"
+      elif lanes_busy "$project"; then
+        if [ "$idle_logged" -ne 3 ]; then
+          supervisor_state_update "$project" '
+            .status = "running_lanes" | .child_mode = null | .waiting_request_id = null
+            | .child_pid = null | .next_retry_at = null | .last_error = null | .updated_at = $at
+          ' --arg at "$(now_iso)" 2>/dev/null || true
+          journal_append "$project" "supervisor waits for the lanes: changes run in their own worktrees"
+          idle_logged=3
+        fi
+        supervisor_sleep_ms "$project" "$poll_ms"
+        continue
       else
         if [ "$idle_logged" -ne 1 ]; then
           at="$(now_iso)"
@@ -482,6 +504,7 @@ cmd_supervise() {
         last_hook_ms="$now_hook_ms"
         heartbeat_tick "$project" "$child_pid" "$child_started_ms" || true
         chat_tick "$project" || true
+        lanes_tick "$project" || true
       fi
       if jobs -pr 2>/dev/null | grep -qx "$child_pid"; then
         sleep 0.05 2>/dev/null || sleep 1
@@ -574,7 +597,7 @@ cmd_supervise() {
           '{"reason":"operator_inspect"}' "operator_inspect:$at" || true
         return 0
         ;;
-      pending_operator_request|no_next_change|finished|idle|chat_session_closed|waiting_parked|"")
+      pending_operator_request|no_next_change|finished|idle|chat_session_closed|waiting_parked|lane_finished|lanes_only|"")
         # Let the next loop iteration inspect persisted state/request/work.
         if [ "$result_outcome" = "no_next_change" ] || [ "$result_outcome" = "finished" ] || [ "$result_outcome" = "idle" ]; then
           idle_logged=0

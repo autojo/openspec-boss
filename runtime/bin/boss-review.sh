@@ -126,7 +126,7 @@ review_worker_turn() {
   IFS=$'\t' read -r file md <<<"$(review_files_for "$project" "$sha")"
   mkdir -p "$project/reviews" 2>/dev/null || true
   gate_evidence="$(review_gate_evidence_for "$project" "$sha" "$change" 2>/dev/null || true)"
-  prompt="$(review_prompt_for "$change" "$project" "$sha" "${file#"$project"/}" "${md#"$project"/}" "$gate_evidence" "$(escalation_previous_findings "$project")")"
+  prompt="$(review_prompt_for "$change" "$project" "$sha" "${file#"$project"/}" "${md#"$project"/}" "$gate_evidence" "$(escalation_previous_findings "$project")" "$(lanes_mode "$project" && state_read_json "$project" | jq -r '.base_branch // empty' || true)")"
   resume_note="$(quota_resume_note_for "$project" "review")"
   if [ -n "$resume_note" ]; then prompt="$prompt"$'\n'"$resume_note"; fi
   prompt="$(question_answer_prompt "$project" "$change" review "$prompt" "$runner" || printf '%s' "$prompt")"

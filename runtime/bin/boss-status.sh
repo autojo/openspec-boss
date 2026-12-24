@@ -2,7 +2,7 @@
 # shellcheck disable=SC2034  # sourced module: globals/functions are shared.
 # boss-status -- status, queue, goal and journal views.
 
-status_build_json() {
+status_build_json_base() {
   local project="$1" cfg state queue goal journal_file journal_text journal_tail active_change next_change derived quota_json limits_json
   local effective_limits_json budget_overrides_json supervisor_json test_json="null" state_dir supervisor_mode view="null"
   local events_json chat_json machine_json
@@ -112,6 +112,7 @@ status_build_json() {
        elif $test_now != null then
          if $test_now.status == "running" then "tests_running" else $test_now.status end
        elif $s.pending_request != null then "waiting_request"
+       elif ($s.status // "") == "waiting_area" then "waiting_area"
        elif (($machine.waiting // []) | length) > 0 then "waiting_slot"
        elif ($quota.waiting_quota // false) then "waiting_quota"
        elif $supervisor.status == "backoff" then "backoff"
@@ -128,6 +129,8 @@ status_build_json() {
         phase: $phase,
         branch: $branch,
         activity: $activity,
+        area_wait: ($s.area_wait // null),
+        merge_conflict: ($s.merge.conflict // null),
         machine: $machine,
         current_test: $test_now,
         queue_run: (if $supervisor.mode == "queue" then
@@ -202,6 +205,32 @@ status_build_json() {
         started_at: ($s.started_at // null),
         updated_at: ($s.updated_at // null)
       }'
+}
+
+# status_build_json <project> -- the status object. With lanes, it also lists
+# every active change (lanes and the one in the checkout) in "active_changes"
+# and the lanes in "lanes"; without lanes the object is the one it always was.
+status_build_json() {
+  local out lanes active waits
+  out="$(status_build_json_base "$@")" || return 1
+  if project_is_lane "$1"; then
+    jq -c --arg home "$(project_home "$1")" --arg change "$(lane_field "$1" .change)" '. + {lane: {home: $home, change: $change}}' <<<"$out"
+    return 0
+  fi
+  if ! lanes_mode "$1"; then printf '%s\n' "$out"; return 0; fi
+  lanes="$(lanes_status_json "$1")"
+  waits="$(supervisor_state_read_json "$1" | jq -c '.lane_waits // {}')"
+  jq -c --argjson lanes "$lanes" --argjson waits "$waits" --arg limit "$(parallel_max_changes "$1" 2>/dev/null || printf 1)" '
+    . + {lanes: $lanes,
+         parallel: {max_changes: ($limit | tonumber? // 1), waiting_to_start: $waits},
+         active_changes:
+           ((if .active_change != null then
+               [{change: .active_change, where: "checkout", worktree: null, phase: .phase, status: .status,
+                 pending_request: .pending_request,
+                 waiting_for: (if .pending_request != null then ("request " + .pending_request.id) else null end)}]
+             else [] end)
+            + [$lanes[] | select(.done | not)
+               | {change, where: "worktree", worktree, phase, status, pending_request, waiting_for, area_wait}])}' <<<"$out"
 }
 
 cmd_events() {
@@ -319,8 +348,18 @@ cmd_status() {
        ", \(.chat.unhandled_messages) unhandled message(s)" end),
     (.open_questions[]? | "open question \(.id) (change \(.change), \(.category)): \(.question)"),
     (.parked[]? | "parked: \(.change) at phase \(.phase // "-") on \(.branch // "-")"),
+    (if (.lanes // null) != null then
+       "changes (limit \(.parallel.max_changes)):",
+       (.active_changes[] | "  - \(.change) [\(.where)] phase \(.phase // "-") \(.status // "-")" +
+          (if .worktree != null then " worktree \(.worktree)" else "" end) +
+          (if .waiting_for != null then ", waiting for \(.waiting_for)" else "" end) +
+          (if .area_wait != null then ", waits for its areas: \(.area_wait.reason)" else "" end)),
+       (.parallel.waiting_to_start | to_entries[] | "  - \(.key) waits to start: \(.value)")
+     else empty end),
     "phase: \(.phase // "-")",
     "branch: \(.branch // "-")",
+    (if .area_wait != null then "waiting for its areas since \(.area_wait.since // "?"): \(.area_wait.reason) (no worker slot used; not a standstill)" else empty end),
+    (if .merge_conflict != null then "merge conflict (\(.merge_conflict.kind // "base")): \((.merge_conflict.files // []) | join(", "))" else empty end),
     (.machine.limits as $ml | .machine.waiting[]? | select(.type != "test")
       | "waiting for a \(.type) slot (limit \(if .type == "worker" then $ml.workers else "?" end), waiting since \(.since // "?"); not a standstill)"),
     (if (.machine.error // null) != null then "machine limits: \(.machine.error.message); the default limits apply" else empty end),

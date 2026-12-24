@@ -38,11 +38,12 @@ request_render_text() {
 }
 
 cmd_request() {
-  local project_name="" json_only=0 arg project state limits eff out
+  local project_name="" json_only=0 arg project state limits eff out change_name="" lane_reqs="[]" c lane lane_json lane_text=""
   while [ $# -gt 0 ]; do
     arg="$1"; shift
     case "$arg" in
       --project) project_name="${1:-}"; shift ;;
+      --change) change_name="${1:-}"; shift ;;
       --json) json_only=1 ;;
       -h|--help) usage ;;
       --*) usage_error "unknown option: $arg" ;;
@@ -50,6 +51,18 @@ cmd_request() {
     esac
   done
   project="$(resolve_project "$project_name")"
+  if [ -n "$change_name" ] && ! project_is_lane "$project"; then
+    project="$(lane_project_for_change "$project" "$change_name")" ||
+      die_json "change_not_found" "no lane for change $change_name in $project"
+  fi
+  if ! project_is_lane "$project"; then
+    while IFS= read -r c; do
+      [ -n "$c" ] || continue
+      lane="$(lane_project_for_change "$project" "$c")" || continue
+      lane_json="$(state_read_json "$lane" | jq -c --arg c "$c" --arg wt "$lane" '{change: $c, worktree: $wt, pending_request: (.pending_request // null)} | select(.pending_request != null)')"
+      [ -z "$lane_json" ] || lane_reqs="$(jq -c --argjson r "$lane_json" '. + [$r]' <<<"$lane_reqs")"
+    done < <(lane_names "$project")
+  fi
   state="$(state_read_json "$project")"
   limits="$(config_limits_json "$project")" || exit 1
   eff="$(operator_request_effective_limits_json "$limits" "$state")"
@@ -61,11 +74,16 @@ cmd_request() {
      limits: $limits,
      effective_limits: $eff,
      budget_overrides: ($s.budget_overrides // {})}')"
+  # Open requests of lanes; the existing fields keep their meaning.
+  [ "$lane_reqs" = "[]" ] || out="$(jq -c --argjson l "$lane_reqs" '. + {lane_requests: $l}' <<<"$out")"
   if [ "$json_only" -eq 1 ]; then
     printf '%s\n' "$out"
     return 0
   fi
   request_render_text "$project" "$out"
+  if [ "$lane_reqs" != "[]" ]; then
+    jq -r '.[] | "lane \(.change): operator request \(.pending_request.id) [\(.pending_request.status // "pending")] kind \(.pending_request.kind): \(.pending_request.reason)\n  answer: boss answer \(.pending_request.id) <choice>"' <<<"$lane_reqs"
+  fi
 }
 
 cmd_answer() {
@@ -105,6 +123,7 @@ cmd_answer() {
     *) die_json "invalid_answer_source" "--source must be operator or chat-boss" "$(jq -nc --arg s "$source" '{source: $s}')" ;;
   esac
   project="$(resolve_project "$project_name")"
+  project="$(lane_route_id "$project" "$request_id")"
   state="$(state_read_json "$project")"
   # A question request, also of a parked change, is answered by question id.
   qids="$(jq -r --arg id "$request_id" '

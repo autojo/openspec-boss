@@ -450,11 +450,11 @@ escalation_ask() {
     ((.question_seq // 0) + 1) as $n
     | .question_seq = $n
     | .questions = ((.questions // []) + [{
-        id: ("q-\($n)-\($as)"), change: $c, category: "product", question: $q, options: $o, recommendation: $rec,
+        id: ("q-\($lp)\($n)-\($as)"), change: $c, category: "product", question: $q, options: $o, recommendation: $rec,
         asked_at: $at, asked_at_s: $as, manual: false, worker: {}, answer: null, delivered_at: null,
         token: $tok, phase: "review", what: "escalation", role: "apply", ahead: false}])
     | .updated_at = $at' --arg c "$change" --arg q "$text" --argjson o "$options" --arg rec "$recommend" \
-    --arg at "$(now_iso)" --argjson as "$(chat_now_s)" --arg tok "$$-$(now_ms)" ||
+    --arg at "$(now_iso)" --argjson as "$(chat_now_s)" --arg tok "$$-$(now_ms)" --arg lp "$(lane_id_part "$project")" ||
     die_json "state_write_failed" "could not record the escalation question for $change"
   id="$(state_read_json "$project" | jq -r --arg c "$change" '[.questions[] | select(.change == $c and .what == "escalation" and .answer == null)] | last | .id')"
   escalation_event_add "$project" ask "$round" "$why" null null

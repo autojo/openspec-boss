@@ -204,10 +204,49 @@ case "${1:-}" in
       exit 1
     fi
     change="${2:-}"
+    # OPENSPEC_STUB_STRICT=1: like the real archive, apply the delta specs to the
+    # main specs and refuse a MODIFIED requirement that the main spec lacks.
+    if [ "${OPENSPEC_STUB_STRICT:-0}" = "1" ] && [ -d "openspec/changes/$change/specs" ]; then
+      python3 - "$change" <<'PY' || exit 1
+import os, re, sys
+change = sys.argv[1]
+base = os.path.join("openspec", "changes", change, "specs")
+HDR = re.compile(r"^### Requirement: (.+)$", re.M)
+def blocks(text):
+    marks = list(HDR.finditer(text))
+    return [(m.group(1).strip(), text[m.start():(marks[i + 1].start() if i + 1 < len(marks) else len(text))].rstrip() + "\n")
+            for i, m in enumerate(marks)]
+for cap in sorted(os.listdir(base)):
+    delta = open(os.path.join(base, cap, "spec.md"), encoding="utf-8").read()
+    main_path = os.path.join("openspec", "specs", cap, "spec.md")
+    main = open(main_path, encoding="utf-8").read() if os.path.exists(main_path) else "# %s Specification\n\n## Requirements\n\n" % cap
+    for section in re.split(r"^## (?=ADDED|MODIFIED|REMOVED)", delta, flags=re.M)[1:]:
+        kind = section.split(None, 1)[0]
+        for name, block in blocks(section):
+            have = {n: b for n, b in blocks(main)}
+            if kind == "MODIFIED":
+                if name not in have:
+                    print('%s MODIFIED failed for header "### Requirement: %s" - not found' % (cap, name), file=sys.stderr)
+                    sys.exit(1)
+                main = main.replace(have[name], block)
+            elif kind == "ADDED":
+                if name in have:
+                    print('%s ADDED failed for header "### Requirement: %s" - already exists' % (cap, name), file=sys.stderr)
+                    sys.exit(1)
+                main = main.rstrip() + "\n\n" + block
+    os.makedirs(os.path.dirname(main_path), exist_ok=True)
+    open(main_path, "w", encoding="utf-8").write(main)
+PY
+    fi
     if [ -d "openspec/changes/$change" ]; then
       mkdir -p openspec/changes/archive
       dest="openspec/changes/archive/$(date +%Y-%m-%d)-$change"
       mv "openspec/changes/$change" "$dest"
+    fi
+    # OPENSPEC_STUB_SPEC_APPEND=1: like the real archive, write into the main specs.
+    if [ "${OPENSPEC_STUB_SPEC_APPEND:-0}" = "1" ]; then
+      mkdir -p openspec/specs/core
+      printf '%s\n' "$change" >>openspec/specs/core/spec.md
     fi
     exit 0
     ;;
@@ -260,6 +299,8 @@ case "${1:-} ${2:-}" in
       prev="$a"
     done
     [ -n "$cwd" ] && printf '%s\n' "$cwd" >"$cwd_file"
+    # Concurrent lanes: a tab remembers its own directory (pane id = pane-<label>).
+    [ -n "$cwd" ] && printf '%s\n' "$cwd" >"$cwd_file.pane-$label"
     [ "$label" != "Boss queue" ] || touch "$round_dir/queue-tab"
     printf '{"result":{"root_pane":{"pane_id":"pane-%s","tab_id":"tab-%s","workspace_id":"ws-1"},"tab":{"tab_id":"tab-%s","workspace_id":"ws-1"}}}\n' "$label" "$label" "$label"
     ;;
@@ -277,6 +318,10 @@ case "${1:-} ${2:-}" in
     exit 0
     ;;
   "agent start")
+    # An agent runs in the directory of its pane, so two agents do not share one.
+    start_pane=""; prev=""
+    for a in "$@"; do [ "$prev" = "--pane" ] && start_pane="$a"; prev="$a"; done
+    [ -n "$start_pane" ] && [ -f "$cwd_file.$start_pane" ] && cp "$cwd_file.$start_pane" "$cwd_file.agent-${3:-}"
     if [ -n "${HERDR_AGENT_START_LOG:-}" ]; then
       printf '%s\n' "$*" >>"$HERDR_AGENT_START_LOG"
     fi
@@ -337,7 +382,8 @@ case "${1:-} ${2:-}" in
     fi
     ;;
   "agent prompt")
-    [ -f "$cwd_file" ] && cd "$(cat "$cwd_file")"
+    if [ -f "$cwd_file.agent-${3:-}" ]; then cd "$(cat "$cwd_file.agent-${3:-}")"
+    elif [ -f "$cwd_file" ]; then cd "$(cat "$cwd_file")"; fi
     text="${4:-}"
     if [ -n "${HERDR_STUB_LAST_PROMPT_FILE:-}" ]; then
       printf '%s\n' "$text" >"$HERDR_STUB_LAST_PROMPT_FILE"
@@ -374,6 +420,23 @@ case "${1:-} ${2:-}" in
           printf '# Spec\n' >"$PWD/openspec/changes/$change/specs/core/spec.md"
           printf -- '- [ ] 1.1 Implement it\n' >"$PWD/openspec/changes/$change/tasks.md"
         fi
+        if [ -n "${HERDR_AREAS_DIR:-}" ] && [ -f "$HERDR_AREAS_DIR/$change.json" ]; then
+          mkdir -p "$PWD/.boss"
+          cp "$HERDR_AREAS_DIR/$change.json" "$PWD/.boss/areas.json"
+        fi
+        ;;
+      *"merge has conflicts"*)
+        # The conflict turn of a merged base: keep both sides of every conflict.
+        printf 'merge-conflict\n' >>"$log_file"
+        if [ "${HERDR_MERGE_RESOLVE:-1}" = "1" ]; then
+          for f in $(git diff --name-only --diff-filter=U); do
+            sed -e '/^<<<<<<< /d' -e '/^=======$/d' -e '/^>>>>>>> /d' "$f" >"$f.resolved" && mv "$f.resolved" "$f"
+          done
+        fi
+        ;;
+      *"now fails because the main specs changed"*)
+        printf 'merge-specs\n' >>"$log_file"
+        if [ -n "${HERDR_SPEC_FIX:-}" ]; then eval "$HERDR_SPEC_FIX"; fi
         ;;
       *"openspec validate rejected"*)
         printf 'plan-correct\n' >>"$log_file"
@@ -396,8 +459,14 @@ case "${1:-} ${2:-}" in
         if [ -n "${HERDR_APPLY_TOUCH_FILE:-}" ]; then
           touch "$HERDR_APPLY_TOUCH_FILE"
         fi
+        if [ -n "${HERDR_APPLY_TRACE:-}" ]; then
+          printf '%s start %s\n' "$(basename "$PWD")" "$(python3 -c 'import time; print(int(time.time() * 1000))')" >>"$HERDR_APPLY_TRACE"
+        fi
         if [ -n "${HERDR_APPLY_SLEEP_S:-}" ] && [ "${HERDR_APPLY_SLEEP_S:-0}" -gt 0 ] 2>/dev/null; then
           sleep "$HERDR_APPLY_SLEEP_S"
+        fi
+        if [ -n "${HERDR_APPLY_TRACE:-}" ]; then
+          printf '%s end %s\n' "$(basename "$PWD")" "$(python3 -c 'import time; print(int(time.time() * 1000))')" >>"$HERDR_APPLY_TRACE"
         fi
         if [ -n "${HERDR_CLAUDE_EXHAUST_FILE:-}" ] && { [ -z "${HERDR_CLAUDE_EXHAUST_MARKER:-}" ] || [ ! -f "$HERDR_CLAUDE_EXHAUST_MARKER" ]; }; then
           python3 -c 'import json,sys,time; now=int(time.time()); reset=now+int(sys.argv[2]); json.dump({"at":time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "rate_limits":{"five_hour":{"used_percentage":95,"resets_at":reset},"seven_day":{"used_percentage":20,"resets_at":now+3600}}}, open(sys.argv[1],"w"))' "$HERDR_CLAUDE_EXHAUST_FILE" "${HERDR_CLAUDE_EXHAUST_RESET_S:-3}"

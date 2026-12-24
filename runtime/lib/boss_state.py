@@ -42,6 +42,9 @@ MESSAGE_KINDS = (
     "plan_incomplete",
     "grade_needed",
     "escalation",
+    "worktree_kept",
+    "lane_failed",
+    "change_dir_kept",
 )
 INBOX_KEEP_HANDLED = 200
 
@@ -68,12 +71,41 @@ STATUS_WORD_RE = re.compile(
 )
 
 
+def project_home(project: str) -> str:
+    """The checkout of a lane (a worktree whose .boss is a symlink to a state
+    directory holding lane.json), else the project itself."""
+    try:
+        with open(os.path.join(project, ".boss", "lane.json"), encoding="utf-8") as handle:
+            home = json.load(handle).get("home")
+        if isinstance(home, str) and os.path.isdir(home):
+            return home
+    except (OSError, ValueError, AttributeError):
+        pass
+    return project
+
+
 def queue_path(project: str) -> str:
-    return os.path.join(project, "openspec", "queue.md")
+    return os.path.join(project_home(project), "openspec", "queue.md")
 
 
 def goal_path(project: str) -> str:
-    return os.path.join(project, "openspec", "goal.md")
+    return os.path.join(project_home(project), "openspec", "goal.md")
+
+
+class QueueLock:
+    """Exclusive lock around one read-modify-write of the queue file."""
+
+    def __init__(self, project: str) -> None:
+        self.dir = os.path.join(project_home(project), ".boss")
+
+    def __enter__(self) -> "QueueLock":
+        os.makedirs(self.dir, exist_ok=True)
+        self.handle = open(os.path.join(self.dir, "queue.lock"), "a+")
+        fcntl.flock(self.handle, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.handle.close()
 
 
 def clean_name(raw: str) -> str:
@@ -616,7 +648,7 @@ class InboxLock:
     """Exclusive lock around one read-modify-write of the message store."""
 
     def __init__(self, project: str) -> None:
-        self.dir = os.path.join(project, ".boss")
+        self.dir = os.path.join(project_home(project), ".boss")
 
     def __enter__(self) -> "InboxLock":
         os.makedirs(self.dir, exist_ok=True)
@@ -629,7 +661,7 @@ class InboxLock:
 
 
 def inbox_path(project: str) -> str:
-    return os.path.join(project, ".boss", "inbox.jsonl")
+    return os.path.join(project_home(project), ".boss", "inbox.jsonl")
 
 
 def inbox_read(project: str) -> list[dict]:
@@ -780,27 +812,30 @@ def main(argv: list[str]) -> int:
     if command == "queue-add":
         rest, meta = split_meta_args(argv[5:])
         updates, cleared = parse_role_args(rest)
-        return cmd_queue_add(
-            project,
-            argv[3],
-            argv[4] if len(argv) > 4 else "pending",
-            updates,
-            cleared,
-            meta,
-        )
+        with QueueLock(project):
+            return cmd_queue_add(
+                project,
+                argv[3],
+                argv[4] if len(argv) > 4 else "pending",
+                updates,
+                cleared,
+                meta,
+            )
     if command == "queue-set":
         rest, meta = split_meta_args(argv[5:])
         updates, cleared = parse_role_args(rest)
-        return cmd_queue_set(
-            project,
-            argv[3],
-            argv[4] if len(argv) > 4 else "-",
-            updates,
-            cleared,
-            meta,
-        )
+        with QueueLock(project):
+            return cmd_queue_set(
+                project,
+                argv[3],
+                argv[4] if len(argv) > 4 else "-",
+                updates,
+                cleared,
+                meta,
+            )
     if command == "queue-remove":
-        return cmd_queue_remove(project, argv[3])
+        with QueueLock(project):
+            return cmd_queue_remove(project, argv[3])
     if command == "goal-get":
         return cmd_goal_get(project)
     if command == "goal-fingerprint":

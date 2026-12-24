@@ -565,6 +565,7 @@ run_exploration() {
 # A failure never stops the run: the change is then planned the normal way.
 
 plan_ahead_enabled() {
+  project_is_lane "$1" && return 1
   config_workers_json "$1" 2>/dev/null | jq -e '.plan_ahead == true' >/dev/null 2>&1
 }
 

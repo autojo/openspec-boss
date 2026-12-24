@@ -669,11 +669,12 @@ honor_stop() {
 }
 
 cmd_stop() {
-  local project_name="" json_only=0 arg project active phase held=false pending_id="" at sup_active=false
+  local project_name="" json_only=0 arg project active phase held=false pending_id="" at sup_active=false change_name="" stop_lanes=0
   while [ $# -gt 0 ]; do
     arg="$1"; shift
     case "$arg" in
       --project) project_name="${1:-}"; shift ;;
+      --change) change_name="${1:-}"; shift ;;
       --json) json_only=1 ;;
       -h|--help) usage ;;
       --*) usage_error "unknown option: $arg" ;;
@@ -681,8 +682,25 @@ cmd_stop() {
     esac
   done
   project="$(resolve_project "$project_name")"
+  if [ -n "$change_name" ]; then
+    # One change: its lane, or the change built in the checkout.
+    if ! project_is_lane "$project"; then
+      local lane_of
+      if lane_of="$(lane_project_for_change "$project" "$change_name")"; then
+        project="$lane_of"
+      elif [ "$(state_read_json "$project" | jq -r '.active_change // empty')" != "$change_name" ]; then
+        die_json "change_not_found" "change $change_name has no lane and is not active in $project"
+      fi
+    fi
+    if project_is_lane "$project"; then
+      printf '%s\n' "$(now_iso)" >"$(lane_hold_file "$project")" 2>/dev/null || true
+    fi
+  elif ! project_is_lane "$project" && [ -n "$(lane_names "$project" | head -n 1)" ]; then
+    stop_lanes=1
+  fi
   mkdir -p "$(state_dir_for "$project")" 2>/dev/null || true
   at="$(now_iso)"
+  [ "$stop_lanes" -eq 0 ] || lane_stop_all "$project"
   supervisor_record_stop "$project" || die_json "stop_unavailable" "cannot record the stop request in $project"
   if supervisor_lock_held "$project"; then
     sup_active=true
@@ -799,6 +817,14 @@ merge_resolve_queue_file() {
 
 archive_change_and_merge() {
   local project="$1" change="$2" branch="$3" base="$4" rc=0 out archive_dir active_dir short_sha commit_sha merged=false
+  local prep_msg prep_rc=0
+  if project_is_lane "$project"; then lane_archive_and_merge "$@"; return $?; fi
+  if lanes_mode "$project"; then
+    # A change built in the checkout merges one at a time with the lanes.
+    merge_slot_enter "$project" "$project" "$change" "$project" || return $?
+    prep_msg="$(merge_prepare "$project" "$change" "$branch" "$base")" || prep_rc=$?
+    if [ "$prep_rc" -ne 0 ]; then printf '%s' "$prep_msg"; return "$prep_rc"; fi
+  fi
   active_dir="$project/openspec/changes/$change"
   if [ -d "$active_dir" ]; then
     if ! command -v openspec >/dev/null 2>&1; then
@@ -807,6 +833,11 @@ archive_change_and_merge() {
     fi
     out="$(cd "$project" && openspec archive "$change" --yes 2>&1)" || rc=$?
     if [ "$rc" -ne 0 ]; then
+      if lanes_mode "$project"; then
+        prep_msg="$(merge_archive_failed "$project" "$change" "$base" "$out")" && prep_rc=0 || prep_rc=$?
+        printf '%s' "$prep_msg"
+        return "$prep_rc"
+      fi
       printf 'openspec archive failed for %s (exit %s): %s' "$change" "$rc" "$(printf '%s' "$out" | tail -n 3)"
       return 1
     fi
@@ -859,11 +890,12 @@ archive_change_and_merge() {
 }
 
 cmd_run() {
-  local project_name="" runner_name="" once=0 max_changes=0 json_only=0 arg
+  local project_name="" runner_name="" once=0 max_changes=0 json_only=0 arg change_name=""
   while [ $# -gt 0 ]; do
     arg="$1"; shift
     case "$arg" in
       --project) project_name="${1:-}"; shift ;;
+      --change) change_name="${1:-}"; shift ;;
       --runner) runner_name="${1:-}"; shift ;;
       --once) once=1 ;;
       --max-changes) max_changes="${1:-0}"; shift ;;
@@ -880,6 +912,24 @@ cmd_run() {
   local limits_json max_apply_fix max_review unattended_policy
   local queue_run_id="${BOSS_QUEUE_RUN_ID:-}"
   project="$(resolve_project "$project_name")"
+  if [ -n "$change_name" ]; then
+    project="$(lane_project_for_change "$project" "$change_name")" ||
+      die_json "change_not_found" "no lane for change $change_name in $project"
+  fi
+  if project_is_lane "$project"; then
+    # Only the operator's own run releases a hold or lets a lane supervisor that
+    # ended failed or stopped be started again; the supervisor's child does not.
+    if [ "${BOSS_SUPERVISED:-0}" != "1" ]; then
+      rm -f "$(lane_hold_file "$project")" 2>/dev/null || true
+      case "$(jq -r '.status // empty' "$project/.boss/supervisor.json" 2>/dev/null || true)" in
+        failed|stopped) rm -f "$project/.boss/supervisor.json" 2>/dev/null || true ;;
+      esac
+    fi
+  elif [ "${BOSS_SUPERVISED:-0}" != "1" ] && lanes_mode "$project"; then
+    # Only the operator's own run, resume or start lets a stopped lane go on;
+    # the child of the supervisor does not.
+    lane_release_holds "$project"
+  fi
   apply_runner="$(resolve_role_runner "$project" apply "$runner_name")" || exit 1
   limits_json="$(config_limits_json "$project")" || exit 1
   unattended_policy="$(config_json "$project" | jq -ce '.unattended')" || exit 1
@@ -1036,12 +1086,36 @@ cmd_run() {
         break
       fi
       local next source derived_flag=false
-      goal_derive_check "$project" || true
-      next="$(queue_next_change "$project")"
-      source="queue"
-      if [ "$(queue_list_json "$project" | jq -r --arg c "$next" '[.[] | select(.change == $c)] | first | .origin // "operator"')" = "derived" ]; then
-        source="goal"
-        derived_flag=true
+      if project_is_lane "$project"; then
+        # A lane works on exactly its own change and ends when it is archived.
+        if lane_done "$project"; then outcome="lane_finished"; break; fi
+        next="$(lane_field "$project" .change)"
+        source="lane"
+        if ! lane_ensure_setup "$project"; then
+          local setup_result
+          setup_result="$(jq -nc --arg change "$next" --arg out "$LANE_ERROR" --arg at "$(now_iso)" \
+            '{status: "setup_failed", change: $change, output: $out, at: $at}')"
+          if pause_change "$project" "because the setup of the worktree of $next failed" "$setup_result" "$setup_result"; then
+            outcome="setup_failed"
+          else
+            outcome="${PAUSE_OUTCOME:-stopped}"
+          fi
+          break
+        fi
+      elif [ -z "$queue_run_id" ] && lanes_mode "$project"; then
+        # Parallel changes: the lanes take the queue; the checkout only
+        # finishes a change that is already active here.
+        outcome="lanes_only"
+        state_update "$project" '.status = "idle" | .paused = false | .updated_at = $at' --arg at "$(now_iso)" || true
+        break
+      else
+        goal_derive_check "$project" || true
+        next="$(queue_next_change "$project")"
+        source="queue"
+        if [ "$(queue_list_json "$project" | jq -r --arg c "$next" '[.[] | select(.change == $c)] | first | .origin // "operator"')" = "derived" ]; then
+          source="goal"
+          derived_flag=true
+        fi
       fi
       if [ -z "$next" ]; then
         outcome="no_next_change"
@@ -1080,7 +1154,11 @@ cmd_run() {
         queue_set_status "$project" "$next" "done"
         continue
       fi
-      base="$(git_current_branch "$project")"
+      if project_is_lane "$project"; then
+        base="$(lane_field "$project" .base_branch)"
+      else
+        base="$(git_current_branch "$project")"
+      fi
       if [ -z "$base" ] || printf '%s' "$base" | grep -q '^boss/'; then
         base="$(printf '%s' "$project_state" | jq -r '.base_branch // empty')"
       fi
@@ -1126,6 +1204,7 @@ cmd_run() {
         | .plan_worker = null
         | .change_runners = $runners
         | .escalation = null
+        | del(.merge, .area_wait)
         | .apply_fix_rounds = 0
         | .review_window_shas = []
         | .budget_overrides = {}
@@ -1224,6 +1303,40 @@ cmd_run() {
         break
       fi
       case "$phase" in explore) ;; *) plan_ahead_advance "$project" "$active" || true ;; esac
+      if [ "$phase" = "apply" ] && project_is_lane "$project"; then
+        # The areas come from the plan: before apply starts, check them against
+        # all running changes and claim, in one step. Waiting holds no worker slot.
+        local area_rc=0
+        lane_area_gate "$project" "$active" || area_rc=$?
+        case "$area_rc" in
+          0)
+            if [ "$(jq -r '.area_wait // empty' <<<"$project_state")" != "" ]; then
+              lane_merge_base_before_apply "$project" "$active"
+              state_update "$project" '.area_wait = null | .status = "running" | .updated_at = $at' --arg at "$(now_iso)"
+              journal_append "$project" "the areas of $active are free; apply starts"
+            fi
+            ;;
+          1)
+            if [ "$(jq -r '.status // ""' <<<"$project_state")" != "waiting_area" ] ||
+               [ "$(jq -r '.area_wait.reason // ""' <<<"$project_state")" != "$AREA_WAIT_REASON" ]; then
+              state_update "$project" '.status = "waiting_area" | .area_wait = {reason: $r, since: (.area_wait.since // $at)} | .updated_at = $at' \
+                --arg r "$AREA_WAIT_REASON" --arg at "$(now_iso)"
+              journal_append "$project" "$active waits for its areas: $AREA_WAIT_REASON"
+            fi
+            sleep "${BOSS_AREA_POLL_S:-3}" 2>/dev/null || sleep 1
+            continue
+            ;;
+          *)
+            local area_result
+            area_result="$(jq -nc --arg change "$active" --arg reason "$AREA_ERROR" --arg at "$(now_iso)" \
+              '{status: "area_dependency", change: $change, reason: $reason, at: $at}')"
+            pause_change "$project" "because the dependencies of $active cannot be met: $AREA_ERROR" "$area_result" "$area_result" &&
+              outcome="area_dependency" || outcome="${PAUSE_OUTCOME:-stopped}"
+            stop_loop=1
+            break
+            ;;
+        esac
+      fi
       case "$phase" in
         apply|test|commit|review)
           if [ "$phase" = "apply" ]; then escalation_wait_for_grade "$project" "$active"; fi
@@ -2049,14 +2162,72 @@ cmd_run() {
             break
           fi
           base_before="$(git -C "$project" rev-parse --verify -q "refs/heads/$base" || true)"
-          archive_result="$(exec 8>&-; archive_change_and_merge "$project" "$active" "$branch" "$base")" || archive_rc=$?
+          if lanes_mode "$project" && merge_conflict_pending "$project"; then
+            # A conflict from an earlier run (or a retry): the worker gets it again.
+            archive_rc=21
+          else
+            archive_result="$(exec 8>&-; archive_change_and_merge "$project" "$active" "$branch" "$base")" || archive_rc=$?
+          fi
+          if [ "$archive_rc" -eq 20 ]; then
+            journal_append "$project" "the merged state of $active failed the gate; the failure goes to the worker, then review runs again"
+            set_state_phase "$project" test
+            continue
+          fi
+          if [ "$archive_rc" -eq 21 ]; then
+            local mc_runner mc_prompt mc_rc=0 mc_why mc_files mc_result
+            mc_runner="$(resolve_role_runner "$project" apply "$runner_name" "$active")" || exit 1
+            quota_preflight_for_runner "$project" "$mc_runner" "pre_start" "$active" "archive"
+            gate_rc=$?
+            if [ "$gate_rc" -eq 2 ]; then outcome="stopped"; stop_loop=1; break; fi
+            if [ "$gate_rc" -ne 0 ] && [ "$gate_rc" -ne 3 ]; then exit 1; fi
+            mc_prompt="$(merge_conflict_prompt "$project" "$active")"
+            mc_prompt="$(question_answer_prompt "$project" "$active" merge_conflict "$mc_prompt" "$mc_runner" || printf '%s' "$mc_prompt")"
+            worker_turn_note "$project" "$active" merge_conflict apply
+            journal_append "$project" "giving the merge conflict of $active to its apply worker"
+            model_result="$(exec 8>&-; run_worker_captured "$project" run_apply_prompt "$project" "$active" "$mc_runner" "$mc_prompt" "$runner_name")" || mc_rc=$?
+            if [ "$mc_rc" -ne 0 ]; then
+              if [ "$mc_rc" -eq 5 ]; then
+                quota_limit_gate "$project" "$(quota_runner_kind "$mc_runner")" "$active" "archive"
+                limit_rc=$?
+                if [ "$limit_rc" -eq 2 ]; then outcome="stopped"; stop_loop=1; break; fi
+                if [ "$limit_rc" -ne 0 ]; then exit 1; fi
+                continue
+              fi
+              pause_worker_turn_failure "$project" "$active" "$phase" "$mc_rc" "apply"
+              outcome="$WORKER_FAILURE_OUTCOME"
+              stop_loop=1
+              break
+            fi
+            questions_mark_delivered "$project" "$active" merge_conflict
+            if turn_raised_question "$project" "$active"; then continue; fi
+            quota_post_turn_gate "$project" "$(quota_runner_kind "$mc_runner")" "$active" "archive"
+            gate_rc=$?
+            if [ "$gate_rc" -eq 2 ]; then outcome="stopped"; stop_loop=1; break; fi
+            if [ "$gate_rc" -eq 1 ]; then exit 1; fi
+            if mc_why="$(merge_conflict_finish "$project" "$active")"; then
+              state_update "$project" '.resume_dispatch = null | .pending_fix = null | .apply_fix_rounds = 0 | .updated_at = $at' --arg at "$(now_iso)"
+              set_state_phase "$project" test
+              continue
+            fi
+            mc_files="$(state_read_json "$project" | jq -c '.merge.conflict.files // []')"
+            mc_result="$(jq -nc --arg change "$active" --arg why "$mc_why" --argjson files "$mc_files" \
+              --arg tip "$(state_read_json "$project" | jq -r '.merge.conflict.base_commit // ""')" --arg at "$(now_iso)" \
+              '{status: "merge_conflict", change: $change, reason: $why, files: $files, base_commit: $tip, at: $at}')"
+            if pause_change "$project" "because the merge conflict of $active is not resolved: $mc_why" "$mc_result" "$mc_result"; then
+              outcome="merge_conflict"
+            else
+              outcome="${PAUSE_OUTCOME:-stopped}"
+            fi
+            stop_loop=1
+            break
+          fi
           if [ "$archive_rc" -ne 0 ]; then
-            local archive_fail_result
+            local archive_fail_result fail_status="archive_failed"
             archive_err="$archive_result"
-            archive_fail_result="$(jq -nc --arg change "$active" --arg error "$archive_err" --arg at "$(now_iso)" \
-              '{status: "archive_failed", change: $change, error: $error, at: $at}')"
+            archive_fail_result="$(jq -nc --arg change "$active" --arg error "$archive_err" --arg at "$(now_iso)" --arg st "$fail_status" \
+              '{status: $st, change: $change, error: $error, at: $at}')"
             if pause_change "$project" "because the archive of $active failed: $archive_err" "$archive_fail_result" "$archive_fail_result"; then
-              outcome="archive_failed"
+              outcome="$fail_status"
             else
               outcome="${PAUSE_OUTCOME:-stopped}"
             fi
@@ -2064,6 +2235,7 @@ cmd_run() {
             break
           fi
           close_worker_tabs "$project"
+          if project_is_lane "$project"; then lane_json_update "$project" '.done_at = $at' --arg at "$(now_iso)" || true; fi
           plan_ahead_note_archive "$project" "$active" "$base_before" || true
           archived_json="$(printf '%s' "$archived_json" | jq -c --argjson r "$archive_result" '. + [$r]')"
           archived_count=$((archived_count + 1))
@@ -2093,6 +2265,7 @@ cmd_run() {
             | .phase_started_at = null
             | .derived_from_goal = false
             | .worker_turn = null
+            | del(.merge, .area_wait)
             | .archived_total = ((.archived_total // 0) + 1)
             | .next_change = (if $n == "" then null else $n end)
             | .last_result = $r

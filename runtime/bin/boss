@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # boss -- one autonomous OpenSpec change loop per project.
-# Subcommands: init, config-json, start, attach, inbox, ask, summary, run, stop,
+# Subcommands: init, config-json, areas, start, attach, inbox, ask, summary, run, stop,
 # resume, status, request, answer, queue, goal, journal, dispatch, plan, review,
 # test, run-locked, doctor, model, skills, --version, --help.
 
@@ -21,7 +21,7 @@ BOSS_CONFIG_CACHE_FILE="$(umask 077; mktemp "${TMPDIR:-/tmp}/boss-config-cache.X
 # shellcheck disable=SC2034  # shared global, read by the library helpers
 BIN_DIR="$(dirname "$(resolve_path "${BASH_SOURCE[0]}")")"
 
-for _boss_module in apply status review run doctor model test request supervisor chat escalation; do
+for _boss_module in apply status review run doctor model test request supervisor chat escalation lanes areas; do
   # shellcheck source=./boss-apply.sh
   . "$BOSS_LIB_DIR/boss-$_boss_module.sh"
 done
@@ -63,12 +63,12 @@ Usage:
   boss ask "<question>" --category technical|product|irreversible [--option <text>]... [--recommend <option number or text>] [--change <change>] [--project <path>] [--json]
   boss summary <change> [--project <path>] [--json]
   boss run [--project <path>] [--runner <name>] [--once] [--max-changes <n>] [--json]
-  boss stop [--project <path>] [--json]
-  boss resume [--project <path>] [--runner <name>] [--json]
+  boss stop [--project <path>] [--change <change>] [--json]
+  boss resume [--project <path>] [--change <change>] [--runner <name>] [--json]
   boss status [--project <path>] [--json]
   boss events [--tail <n>] [--project <path>] [--json] [--ack]
   boss supervise [--project <path>]
-  boss request [--project <path>] [--json]
+  boss request [--project <path>] [--json] [--change <change>]
   boss answer <id> <choice> [--extra-rounds <n>] [--source operator|chat-boss] [--reason <text>] [--project <path>] [--json]
   boss queue [list|next|add <change>|set <change>|remove <change>|run] [--project <path>] [--json]
   boss queue add <change> [--status pending|done|active] [--plan <runner>] [--apply <runner>] [--review <runner>] [--level simple|hard]
@@ -82,6 +82,7 @@ Usage:
   boss review [start] <change> [--project <path>] [--runner <name>] [--json]
   boss test [<change>] [--project <path>] [--json]
   boss run-locked [--project <path>] [--json] -- <command...>
+  boss areas <change> [--path <p>]... [--spec <s>]... [--depends-on <c>]... [--with <other> --reason <text>] [--json] [--project <path>]
   boss machine [--json]
   boss machine set <workers|changes_per_project|test_runs> <n> [...] [--json]
   boss doctor [--project <path>] [--json] [--fix]
@@ -310,6 +311,7 @@ main() {
     test) shift; cmd_test "$@" ;;
     run-locked) shift; cmd_run_locked "$@" ;;
     machine) shift; cmd_machine "$@" ;;
+    areas) shift; cmd_areas "$@" ;;
     doctor) shift; cmd_doctor "$@" ;;
     model) shift; cmd_model "$@" ;;
     skills) shift; cmd_skills "$@" ;;

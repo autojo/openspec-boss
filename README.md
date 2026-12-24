@@ -395,6 +395,15 @@ read_failure_min = 5
 plan_ahead = true    # plan the next queued change while one is built (boolean)
 ```
 
+```toml
+[parallel]           # optional; all keys optional
+max_changes = 2      # can only lower the machine limit changes_per_project
+setup = "npm ci"     # prepares a new worktree
+worktree_dir = "..." # replaces the default location of the worktrees
+```
+
+Unknown keys or invalid values fail with `invalid_parallel_config`.
+
 `BOSS_AGENT_SETTLE_TIMEOUT_MS` is no longer read; `boss doctor` warns when it is
 set.
 
@@ -828,6 +837,7 @@ boss plan start <scope> [--project <path>] [--runner <name>] [--prompt <text>] [
 boss review [start] <change> [--project <path>] [--runner <name>] [--json]
 boss test [<change>] [--project <path>] [--json]
 boss run-locked [--project <path>] [--json] -- <command...>
+boss areas <change> [--path <p>]... [--spec <s>]... [--depends-on <c>]... [--with <other> --reason <text>] [--json] [--project <path>]
 boss machine [--json]
 boss machine set <workers|changes_per_project|test_runs> <n> [...] [--json]
 boss doctor [--project <path>] [--json] [--fix]
@@ -998,6 +1008,108 @@ full configured suite to the test gate and allow focused diagnostics only.
 The suite lock is on by default and remains operator-owned: `[tests]
 suite_lock = false` or `BOSS_SUITE_LOCK=off` disables it, and the runtime
 never rewrites that setting.
+
+## Parallel changes (worktrees)
+
+With `changes_per_project` above 1 (see Machine limits) and `[parallel]
+max_changes` not lower, the supervisor of the checkout builds several changes at
+the same time. Each change runs in its own Git worktree on `boss/<change>`,
+outside the checkout (`~/.local/state/openspec-boss/worktrees/<project>-<hash>/<change>`
+or `[parallel] worktree_dir`); the checkout stays free for you. With a limit of
+1 and no lane nothing of this runs.
+
+- **Lane.** A worktree is a *lane*: the unchanged loop with the worktree as its
+  project. Its `.boss` is a link to `<checkout>/.boss/changes/<change>/` (state,
+  locks, stop file, requests) and its `boss.toml` a link to the file of the
+  checkout; both are excluded through `.git/info/exclude`, so they are neither
+  committed nor dirty. Queue, goal, journal, events, chat binding, inbox and
+  summaries stay in the checkout. A lane works on exactly its change, ends when it is
+  archived and never picks other work, derives from the goal, plans ahead or
+  talks to the chat session. Request ids contain the change
+  (`req-<change>-...`, `q-<change>-...`), so `boss answer <id>` finds the lane.
+- **Setup.** `[parallel] setup` runs once in a new worktree (output kept in
+  `.boss/changes/<change>/setup.log`). A failure starts no worker and opens a
+  `setup_failed` request with the output; after `retry` the setup runs again.
+  `openspec/changes/<change>` (and `openspec/specs` when Git ignores them) is
+  copied into the worktree when Git does not carry it, and the archived result
+  comes back into the checkout after the archive.
+- **Merge.** One change per project is merged at a time (the merge slot, also for a
+  change built in the checkout). Under the slot, before `openspec archive`:
+  1. The base tip is part of the commit that was really tested (not a matter of time):
+     archive and commit on the change branch as before, no second gate.
+  2. Otherwise the base is merged into the change branch (in the worktree; the base
+     itself is never touched). A clean merge is gated on the merged state while the
+     slot is still held; green records the tested commit, archives and fast-forwards
+     the base. Red releases the slot and the failure goes through the test-fix loop to
+     the worker of the change; since code changes, the review runs again. A conflict
+     releases the slot and stays open in the worktree, recorded in the state (files,
+     base commit); the apply worker of the change resolves it without dropping either
+     side and without committing. The runtime then checks that no unmerged entry and
+     no conflict marker is left, creates the merge commit and goes to test, review and
+     back here. If the worker cannot (it asks, fails or leaves conflicts) a
+     `merge_conflict` request names the files, the change waits and other changes go
+     on; `retry` gives the worker another turn.
+  3. If `openspec archive` fails after the base was merged because the main specs
+     changed, that is a conflict in the specs: the worker gets the error and corrects
+     the delta spec of the change, then gate and review run again.
+  4. If the base moves again meanwhile, step 2 simply repeats. `openspec/queue.md` is
+     never part of a lane's branch.
+
+  The change branch is archived and committed first and the base is then only
+  fast-forwarded: `git merge --ff-only` in the checkout when the base is checked out
+  there (Git refuses when that would overwrite files you edited; the request says so),
+  else the ref moves with its expected old value. A kill at any point (during the merge,
+  with a conflict open, during the gate, after the archive, after its commit, after the
+  fast-forward) leaves no half-finished state on the base and the lane continues on
+  restart: an open merge without a recorded conflict is aborted and redone, an already
+  archived change is recognised, and the work of the worker is kept. Ignored main specs
+  (`openspec/specs`) are refreshed from the checkout under the slot before the archive
+  and copied back, so a second lane never reverts the spec changes of the first. If the
+  slot cannot be taken the lane does not merge and says why. `BOSS_TEST_CRASH_AT=<point>`
+  is a test-only hook (off by default). An old pending `base_moved` request stays readable.
+- **Removal.** After the merge the worktree and branch go. A worktree with
+  uncommitted files or commits the base lacks is never removed; it stays, the chat
+  session is told, and `boss doctor` lists leftover worktrees. The copy of an ignored
+  `openspec/changes/<change>` in the checkout is deleted after the merge only if you did
+  not edit it since the worktree was created; otherwise it stays and the chat session is told.
+- **Choosing and areas.** A lane is created up to the limit and *plans* in its worktree
+  (this writes only planning files); incomplete plans of the operator are held back, and
+  a change whose known areas overlap a running change waits before its lane exists. The
+  propose prompt of a lane asks for a small file `.boss/areas.json`:
+  `{"paths":["dir/or/file"],"specs":["name"],"depends_on":["change"]}`. The runtime
+  validates it and stores it as `.boss/areas/<change>.json`, always adding the specs found
+  under `openspec/changes/<change>/specs/`. Paths are normalised (a glob counts by its fixed
+  directory part), compared by directory prefix (`src/a` does not overlap `src/ab`), and
+  `..` and absolute paths are refused. Missing, invalid or empty paths mean unknown, and
+  unknown counts as overlapping. A change whose plan the operator finished has no areas
+  unless you set them with `boss areas <change> --path <p> --spec <s> --depends-on <c>`.
+  Before `apply` starts the change is checked against all running changes in apply or later
+  (also one built in the checkout) and claims its place in the same step under a lock of the
+  project, so two lanes never start past each other. The queue order holds: an earlier waiting
+  change blocks later ones that overlap with it. A change that may not start has the state
+  `waiting_area` with its reason, holds no worker slot, shows in `boss status`, is no
+  standstill, ends on `boss stop` and goes on by itself when the other is archived; a lane
+  that waits no longer counts against the limit, but at most `limit` such planned lanes exist.
+  After a wait the base is merged into the lane before apply starts. `depends_on` waits until
+  that change is archived; an unknown or cyclic dependency opens an `area_dependency` request.
+  `boss areas <change> --with <other> --reason <text>` records your decision to run two
+  overlapping changes together (with time and reason, in the journal); it lifts only the
+  overlap with that change. `boss areas <change> [--json]` shows what is known.
+- **Operating.** `boss status` lists the active changes (`active_changes`, `lanes`
+  in JSON); `boss stop` stops all, `boss stop --change <c>` one (held until
+  `boss run`, `boss resume` or a new `boss start`); `boss request`, `boss resume`
+  accept `--change <c>`. Only your own `boss run`, `boss resume` or a new
+  `boss start` releases held lanes, not the runs that the supervisor starts itself. Herdr
+  tabs carry the change name and open in the worktree.
+- **Closed chat session.** The current step of every lane finishes and nothing new
+  starts until `boss attach`; lanes read this from the supervisor of the checkout (a
+  dead supervisor does not count as a closed session).
+- **Failures.** A lane supervisor that ended `failed` or `stopped` (not held) is not
+  started again by the running supervisor; the chat session is told once. A new
+  supervisor (`boss start` after it ended) tries it again. A worktree that cannot be
+  created is retried with a growing delay (2 s up to 5 min). A lane that waits for any
+  answer longer than the parking time no longer counts against the number of changes.
+  Lanes are not used in a queue run (`boss queue run`).
 
 ## Machine limits and slots
 

@@ -410,7 +410,7 @@ validate_config_json() {
         bad("invalid_project_config"; "boss.toml must be a TOML table")
       else empty end )
     , ( $c | keys[] as $k
-      | select($k | IN("roles", "runners", "models", "tests", "review", "quota", "limits", "levels", "unattended", "questions", "chat", "workers") | not)
+      | select($k | IN("roles", "runners", "models", "tests", "review", "quota", "limits", "levels", "unattended", "questions", "chat", "workers", "parallel") | not)
       | if ($k | IN("projects", "profiles", "agents", "missions", "default",
                     "model_providers", "lessons", "journal")) then
           bad("legacy_config"; "old global setting \($k) is not accepted in project boss.toml; use project-local roles, runners, models and tests")
@@ -584,6 +584,20 @@ validate_config_json() {
                (if ($v | type) != "boolean" then bad("invalid_workers_config"; "workers.plan_ahead must be true or false") else empty end)
              elif (($v | type) != "number" or $v < 1 or ($v | floor) != $v) then
                bad("invalid_workers_config"; "workers.\($k) must be a positive integer number of minutes")
+             else empty end)
+        end )
+    , ( if ($c | has("parallel") | not) then empty
+        elif ($c.parallel | type) != "object" then
+          bad("invalid_parallel_config"; "parallel must be a table")
+        else
+          ($c.parallel | to_entries[]
+           | .key as $k | .value as $v
+           | if ($k | IN("max_changes", "setup", "worktree_dir") | not) then
+               bad("invalid_parallel_config"; "unknown parallel setting \($k); use max_changes, setup or worktree_dir")
+             elif $k == "max_changes" and (($v | type) != "number" or $v < 1 or ($v | floor) != $v) then
+               bad("invalid_parallel_config"; "parallel.max_changes must be a positive integer")
+             elif $k != "max_changes" and ($v | str | not) then
+               bad("invalid_parallel_config"; "parallel.\($k) must be a non-empty string")
              else empty end)
         end )
     , ( if ($c.unattended | type) != "object" then
@@ -1810,7 +1824,7 @@ explore_prompt_for() {
 # propose_prompt_for <kind> <change> [<answers-text>] [<handover>] -- the propose
 # turn. It starts with the propose skill; the answers of the explore turn follow.
 propose_prompt_for() {
-  local kind="$1" change="$2" answers="${3:-}" handover="${4:-}" propose
+  local kind="$1" change="$2" answers="${3:-}" handover="${4:-}" extra="${5:-}" propose
   propose="$(engine_command "$kind" propose)" || return 1
   printf '%s %s\n' "$propose" "$change"
   printf 'Propose the change "%s": write openspec/changes/%s/proposal.md, specs/<capability>/spec.md, design.md and tasks.md. This is the propose turn after the explore turn of this planning; nobody replies in this session.\n' "$change" "$change"
@@ -1820,6 +1834,7 @@ propose_prompt_for() {
   if [ -n "$answers" ]; then printf '%s\n' "$answers"; fi
   printf 'Do not implement code; only the change artifacts belong to planning. Only write inside openspec/changes/%s/ and never touch other changes under openspec/changes/.\n' "$change"
   worker_question_instruction "$change"
+  if [ -n "$extra" ]; then printf '%s\n' "$extra"; fi
   printf 'End your turn when all four artifacts are written.\n'
 }
 
@@ -1868,8 +1883,10 @@ plan_answers_text() {
 }
 
 compose_propose_prompt() {
-  local project="$1" kind="$2" change="$3" handover="${4:-}"
-  propose_prompt_for "$kind" "$change" "$(plan_answers_text "$project" "$change")" "$handover"
+  local project="$1" kind="$2" change="$3" handover="${4:-}" extra=""
+  # A change in a lane also names the areas it will touch (see boss-areas.sh).
+  if project_is_lane "$project"; then extra="$(areas_prompt_text "$change")"; fi
+  propose_prompt_for "$kind" "$change" "$(plan_answers_text "$project" "$change")" "$handover" "$extra"
 }
 
 compose_test_fix_prompt() {
@@ -1915,7 +1932,7 @@ review_gate_evidence_for() {
 }
 
 review_prompt_for() {
-  local change="$1" root="$2" sha="$3" review_json="$4" review_md="$5" gate_evidence="${6:-}" previous="${7:-}"
+  local change="$1" root="$2" sha="$3" review_json="$4" review_md="$5" gate_evidence="${6:-}" previous="${7:-}" base_branch="${8:-}"
   local ev_result="" ev_count="" ev_command="" ev_log="" ev_failed="" ev_sha="" ev_tested_at=""
   if [ -n "$gate_evidence" ] && printf '%s' "$gate_evidence" | jq -e --arg sha "$sha" '
       type == "object" and .result == "pass" and ((.tested_sha // "") == $sha)
@@ -1929,6 +1946,9 @@ review_prompt_for() {
     ev_tested_at="$(printf '%s' "$gate_evidence" | jq -r '.tested_at // empty')"
   fi
   printf 'Independently review the committed OpenSpec change %s in %s at %s.\n' "$change" "$root" "$sha"
+  if [ -n "$base_branch" ]; then
+    printf 'Review only the own diff of this change against the base branch: git diff %s...%s. What reached the branch from the base branch by a merge is not part of this review.\n' "$base_branch" "$sha"
+  fi
   if [ -n "$ev_result" ]; then
     printf 'Verified runtime acceptance gate evidence for this commit:\n'
     printf 'Result: %s\n' "$ev_result"
@@ -2604,7 +2624,7 @@ start_worker_tab_once() {
     opencode_before="$(opencode_session_ids_json_for_dir "$cwd")"
     opencode_started_ms="$(now_ms)"
   fi
-  ws="$(ensure_workspace "$project" "$(basename "$project")")"
+  ws="$(ensure_workspace "$(project_home "$project")" "$(basename "$(project_home "$project")")")"
   local -a env_args=()
   while IFS= read -r env_line; do
     [ -n "$env_line" ] && env_args+=(--env "$env_line")
@@ -3083,7 +3103,7 @@ try:
                     i += 1
             paths.append(path)
         for path in sorted(set(paths)):
-            if (path.startswith(".boss/") or path.startswith("reviews/")
+            if (path.startswith(".boss/") or path == ".boss" or path.startswith("reviews/")
                     or path.startswith("openspec/")
                     or path in ("boss.toml", ".gitignore")):
                 continue
@@ -3620,11 +3640,11 @@ question_from_turn() {
   state_update "$project" '
     ((.question_seq // 0) + 1) as $n
     | .question_seq = $n
-    | ($q + {id: ("q-\($n)-\($q.asked_at_s)"), token: ("turn-" + $at), phase: .phase,
+    | ($q + {id: ("q-\($lp)\($n)-\($q.asked_at_s)"), token: ("turn-" + $at), phase: .phase,
              what: (.worker_turn.what // "apply"), role: (.worker_turn.role // "apply")}) as $new
     | .questions = ((.questions // []) + [$new])
     | .updated_at = $q.asked_at
-  ' --argjson q "$record" --arg at "$(now_ms)" || return 1
+  ' --argjson q "$record" --arg at "$(now_ms)" --arg lp "$(lane_id_part "$project")" || return 1
   id="$(state_read_json "$project" | jq -r '.questions | last | .id')"
   journal_append "$project" "worker question $id (product, from the last answer) for $change: $(one_line "$text")"
 }
@@ -4508,13 +4528,52 @@ verify_worker_model() {
 
 # --- project state, queue, goal and journal -----------------------------
 
+# A change built in a worktree is a lane (see parallel-changes-per-machine):
+# <worktree>/.boss is a symlink to <checkout>/.boss/changes/<change>/, which
+# holds state, locks and stop files of that change plus lane.json naming the
+# checkout (the home). Queue, goal, journal, events, chat binding, inbox and
+# summaries always belong to the home.
+project_is_lane() { [ -f "$1/.boss/lane.json" ]; }
+BOSS_HOME_CACHE_KEY=""
+BOSS_HOME_CACHE_VAL=""
+# project_home <project> -- the checkout of a lane, else the project itself.
+project_home() {
+  local home
+  if [ ! -f "$1/.boss/lane.json" ]; then printf '%s\n' "$1"; return 0; fi
+  if [ "$BOSS_HOME_CACHE_KEY" = "$1" ]; then printf '%s\n' "$BOSS_HOME_CACHE_VAL"; return 0; fi
+  home="$(jq -r '.home // empty' "$1/.boss/lane.json" 2>/dev/null || true)"
+  [ -n "$home" ] && [ -d "$home" ] || home="$1"
+  BOSS_HOME_CACHE_KEY="$1"; BOSS_HOME_CACHE_VAL="$home"
+  printf '%s\n' "$home"
+}
+# lane_id_part <project> -- "<change>-" inside a lane, so that ids tell lanes apart.
+lane_id_part() {
+  local c
+  project_is_lane "$1" || return 0
+  c="$(lane_field "$1" .change)"
+  [ -z "$c" ] || printf '%s-' "$(normalize_name "$c")"
+}
+# lane_field <lane> <jq-path> -- one field of lane.json.
+lane_field() { jq -r "$2 // empty" "$1/.boss/lane.json" 2>/dev/null || true; }
+
 state_dir_for() { printf '%s/.boss\n' "$1"; }
 state_file_for() { printf '%s/.boss/state.json\n' "$1"; }
-journal_file_for() { printf '%s/.boss/journal.md\n' "$1"; }
-queue_file_for() { printf '%s/openspec/queue.md\n' "$1"; }
-goal_file_for() { printf '%s/openspec/goal.md\n' "$1"; }
+journal_file_for() { printf '%s/.boss/journal.md\n' "$(project_home "$1")"; }
+queue_file_for() { printf '%s/openspec/queue.md\n' "$(project_home "$1")"; }
+goal_file_for() { printf '%s/openspec/goal.md\n' "$(project_home "$1")"; }
 stop_file_for() { printf '%s/.boss/stop\n' "$1"; }
 run_lock_path_for() { printf '%s/.boss/run.lock\n' "$1"; }
+
+# --- parallel changes ---------------------------------------------------
+
+# parallel_max_changes <project> -- the number of changes that may be active:
+# the machine limit, lowered by [parallel] max_changes.
+parallel_max_changes() {
+  local m p
+  m="$(machine_limit changes_per_project)"
+  p="$(config_json "$1" 2>/dev/null | jq -r '.parallel.max_changes // empty' 2>/dev/null || true)"
+  if [ -n "$p" ] && [ "$p" -lt "$m" ] 2>/dev/null; then printf '%s\n' "$p"; else printf '%s\n' "$m"; fi
+}
 
 state_read_json() {
   local file
@@ -4539,7 +4598,7 @@ state_update() {
       continue
     fi
     i=$((i + 1))
-    [ "$i" -lt 100 ] || break
+    [ "$i" -lt 500 ] || break
     sleep 0.02 2>/dev/null || sleep 1
   done
   printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
@@ -4568,8 +4627,8 @@ journal_append() {
 
 # --- durable event stream and agent policy state ------------------------
 
-event_file_for() { printf '%s/.boss/events.jsonl\n' "$1"; }
-events_seen_file_for() { printf '%s/.boss/events.seen\n' "$1"; }
+event_file_for() { printf '%s/.boss/events.jsonl\n' "$(project_home "$1")"; }
+events_seen_file_for() { printf '%s/.boss/events.seen\n' "$(project_home "$1")"; }
 
 events_jsonl_to_array() {
   local file="$1"
@@ -4626,7 +4685,7 @@ event_emit() {
   BOSS_EVENT_APPENDED=0
   BOSS_EVENT_LAST_ID=""
   [ -n "$project" ] && [ -n "$type" ] || return 0
-  state_dir="$(state_dir_for "$project")"
+  state_dir="$(state_dir_for "$(project_home "$project")")"
   mkdir -p "$state_dir" 2>/dev/null || return 0
   file="$(event_file_for "$project")"
   lock_file="$state_dir/events.lock"
@@ -4916,7 +4975,7 @@ operator_request_actionable() {
     tests_failed|review_findings|prompt_failed|worker_settle_unavailable|\
     worker_settle_timeout|standstill|dialog_open|crashed|model_mismatch|dirty_workspace|snapshot_error|\
     archive_failed|artifacts_missing|review_unverifiable|test_recovery_required|\
-    commit_failed|worker_question|plan_failed) return 0 ;;
+    commit_failed|worker_question|plan_failed|setup_failed|base_moved|merge_conflict|area_dependency) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -5048,6 +5107,10 @@ operator_request_choices_json() {
     dialog_open) retry_desc="After answering the dialog in the worker pane, record retry and run boss resume to continue the turn." ;;
     crashed) retry_desc="After checking why the worker ended without finishing (see the last output), record retry and run boss resume to retry the paused phase." ;;
     snapshot_error) retry_desc="After fixing the working-tree snapshot error, record retry and run boss resume to retry the paused phase." ;;
+    setup_failed) retry_desc="After fixing the setup command or its environment (see the output above), record retry and run boss resume; the setup runs again." ;;
+    base_moved) retry_desc="An old request: the base branch is now merged into the change by the runtime. Record retry and run boss resume." ;;
+    merge_conflict) retry_desc="The worker of the change could not resolve the conflict in the files named above. Resolve it yourself in the worktree (no conflict markers left, git add the files) or let the worker try again; record retry and run boss resume to give the worker another turn." ;;
+    area_dependency) retry_desc="A change this one depends on is unknown or the dependencies form a cycle. Correct them with boss areas <change> --depends-on <change>, or decide that the changes may run together with boss areas <change> --with <other> --reason <text>; then record retry and run boss resume." ;;
     archive_failed) retry_desc="After fixing the archive error, record retry and run boss resume to retry the archive phase." ;;
     plan_failed) retry_desc="After dealing with the cause named above (decide on the files, correct the plan or answer the open points), record retry and run boss resume to run the planning turn again." ;;
     artifacts_missing) retry_desc="After creating or updating the missing change artifacts, record retry and run boss resume to retry the paused phase." ;;
@@ -5086,9 +5149,10 @@ operator_request_create() {
   printf '%s' "$context" | jq -e 'type == "object"' >/dev/null 2>&1 || context='{}'
   seq="$(printf '%s' "$state" | jq -r '(.request_seq // 0) + 1')"
   epoch="$(date +%s)"
-  id="req-$seq-$epoch"
+  id="req-$(lane_id_part "$project")$seq-$epoch"
   at="$(now_iso)"
   change="$(printf '%s' "$state" | jq -r '.active_change // .active.change // empty')"
+  [ -n "$change" ] || change="$(lane_field "$project" .change)"
   phase="$(printf '%s' "$state" | jq -r '.phase // empty')"
   choices="$(operator_request_choices_json "$kind" "$id" "$context")"
   local created_ms
@@ -5389,6 +5453,9 @@ state_update_worker_session() {
 ensure_project_ignores() {
   local project="$1"
   local gi="$project/.gitignore"
+  # A lane's .boss and boss.toml are symlinks excluded through the repository's
+  # info/exclude; its .gitignore is never touched.
+  project_is_lane "$project" && return 0
   mkdir -p "$project/.boss" 2>/dev/null || true
   [ -f "$gi" ] || : >"$gi" 2>/dev/null || return 0
   grep -qxF '.boss/' "$gi" 2>/dev/null || printf '.boss/\n' >>"$gi"
@@ -5508,6 +5575,7 @@ goal_waiting_count() {
 # asked while "goal reached" holds.
 goal_derive_check() {
   local project="$1" goal fp waiting
+  project_is_lane "$project" && return 0
   goal="$(goal_text_of "$project")"
   [ -n "$goal" ] || return 0
   waiting="$(goal_waiting_count "$project")"
@@ -5987,7 +6055,10 @@ git_commit_all() {
   git -C "$project" add -A -- . >/dev/null 2>&1 || true
   # Project-local boss state and operator config are never committed.
   git -C "$project" reset -q HEAD -- .boss boss.toml >/dev/null 2>&1 || true
-  if [ -n "$change" ]; then git_unstage_foreign_changes "$project" "$change"; fi
+  # An open merge brings the paths of other changes legitimately.
+  if [ -n "$change" ] && ! git -C "$project" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    git_unstage_foreign_changes "$project" "$change"
+  fi
   if git -C "$project" diff --cached --quiet >/dev/null 2>&1; then
     git -C "$project" rev-parse HEAD 2>/dev/null || true
     return 0
@@ -6019,7 +6090,7 @@ git_unrelated_dirty_paths() {
       *" -> "*) path="${path#* -> }" ;;
     esac
     case "$path" in
-      openspec/*|reviews/*|.boss/*|boss.toml|.gitignore) continue ;;
+      openspec/*|reviews/*|.boss|.boss/*|boss.toml|.gitignore) continue ;;
     esac
     printf '%s\n' "$path"
   done
@@ -6069,7 +6140,7 @@ try:
 
     def exempt(p):
         return (p.startswith("openspec/") or p.startswith("reviews/")
-                or p.startswith(".boss/") or p in ("boss.toml", ".gitignore"))
+                or p.startswith(".boss/") or p in (".boss", "boss.toml", ".gitignore"))
 
     result = {}
     for path in sorted(set(paths)):

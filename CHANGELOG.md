@@ -1,5 +1,34 @@
 ## Unreleased
 
+- `boss.toml` accepts an optional `[parallel]` table (`max_changes`, `setup`,
+  `worktree_dir`); invalid values fail with `invalid_parallel_config`.
+- Parallel changes in worktrees ("lanes"): a change built beside others runs in
+  its own Git worktree with the unchanged loop; state, locks and requests of a
+  lane live in `.boss/changes/<change>/`, queue, journal, events, chat and
+  summaries stay in the checkout (now written under a lock). New module
+  `runtime/bin/boss-lanes.sh`: worktree create, setup, removal that never loses
+  work, archive on the change branch with a fast-forward of the base under the
+  merge slot, scheduling by the supervisor, `boss stop --change`,
+  `--change` for `resume` and `request`, lanes in `boss status` and leftover
+  worktrees in `boss doctor`. Lanes hold when the chat session is closed, never merge
+  without the merge slot, refresh ignored main specs before archiving, keep an
+  edited `openspec/changes/<change>` in the checkout, back off when a worktree
+  cannot be created, and a lane supervisor that failed is tried again only by a
+  new supervisor.
+- Areas decide which parallel changes run together (`runtime/bin/boss-areas.sh`,
+  `runtime/lib/boss_areas.py`): the propose prompt of a lane asks for
+  `.boss/areas.json`, the runtime validates it and checks it against all running
+  changes before apply, claiming in the same step under a lock; a change that may not
+  start waits as `waiting_area` without a worker slot. New `boss areas`
+  (show, set, `--with <other> --reason <text>` records the operator's decision),
+  `depends_on`, the `area_dependency` request.
+- Merging a moved base: under the merge slot the base is merged into the change
+  branch and the full gate runs on the merged state (no second gate when the base is
+  part of the tested commit); a red state goes to the test-fix loop, conflicts in
+  code and in the specs go to the apply worker of the change, then gate and review
+  again, a `merge_conflict` request when the worker cannot. A kill at any step leaves
+  the base untouched. The `base_moved` stop is gone (an old request is still read).
+  Test-only hook `BOSS_TEST_CRASH_AT`.
 - Effort first: an optional `[levels.simple]` / `[levels.hard]` ladder of apply
   steps (`runner@effort`), `boss grade`, structured review findings (id, kind,
   fixed or open), a progress judgement from round 3, a raise of the effort in

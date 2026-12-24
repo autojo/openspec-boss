@@ -370,7 +370,21 @@ For the active change the runtime runs:
    fewer parallel changes, never edit `~/.config/openspec-boss/machine.toml`
    by hand. Defaults are 2 workers, 1 change per project and 1 test run. A
    wait for a free slot (`waiting_slot` in `boss status`) is not a standstill;
-   do not answer it as one.
+   do not answer it as one. With `changes_per_project` above 1 the supervisor
+   builds changes in their own Git worktrees (lanes); `boss status` lists them
+   (`active_changes`), request ids contain the change and `boss answer <id>`
+   finds the lane. `boss stop --change <c>` stops one change, `boss stop` all.
+   Before apply a lane waits (`waiting_area` in `boss status`, not a standstill) while its
+   files or specs overlap a running change; `boss areas <change>` shows them, sets them
+   (`--path`, `--spec`, `--depends-on`) and, only when the operator decides that two
+   overlapping changes run together, records that with `--with <other> --reason <text>`.
+   Unknown areas count as overlapping. When the base moved, the runtime merges it into the
+   change, gates the merged state and lets the worker of the change resolve conflicts
+   (also in the specs); a `merge_conflict` request names the files and `retry` gives the
+   worker another turn. An old `base_moved` request is only read. A
+   worktree that holds unsaved work is never removed (a message names it). With a closed
+   chat session lanes finish the current step and wait for `boss attach`; a lane
+   supervisor that failed is reported once and tried again by `boss start`.
 4. **Commit and optional review** — commit the tested work; the passing gate
    result is bound to the new commit SHA as `tested_sha` (with `tested_at`) in
    `last_test` and its active mirror. If `boss.toml` configures a review
