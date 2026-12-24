@@ -139,6 +139,23 @@ quota_wait_loop() {
       sleep "$chunk" 8>&- 9>&- 2>/dev/null || sleep 1 8>&- 9>&-
       continue
     fi
+    # A usage limit reported by the worker holds the wait until its reset
+    # time even when the quota files look eligible.
+    local limit_until
+    limit_until="$(printf '%s' "$wait_json" | jq -r '.limit_until // empty')"
+    case "$limit_until" in
+      ''|*[!0-9.]*) ;;
+      *)
+        remaining="$(python3 -c 'import math,sys; print(max(0, math.ceil(float(sys.argv[2])-float(sys.argv[1]))))' "$now" "$limit_until" 2>/dev/null || printf 0)"
+        if [ "$remaining" -gt 0 ] 2>/dev/null; then
+          poll="$(printf '%s' "$eval" | jq -r '.thresholds.poll_s // 60')"
+          case "$poll" in ''|*[!0-9]*|0) poll=60 ;; esac
+          chunk="$remaining"; [ "$chunk" -le "$poll" ] || chunk="$poll"
+          sleep "$chunk" 8>&- 9>&- 2>/dev/null || sleep 1 8>&- 9>&-
+          continue
+        fi
+        ;;
+    esac
     # Eligible or unknown (unknown allows work with a warning): clear wait.
     local ctx change phase provider reset old_resume status window_desc
     ctx="$(printf '%s' "$wait_json" | jq -r '.context // "quota"')"
@@ -227,6 +244,52 @@ quota_preflight_for_runner() {
       return 0
       ;;
   esac
+}
+
+# quota_limit_gate <project> <kind> <change> <phase> -- a worker stopped because
+# its provider's usage limit was reached (BOSS_TURN_LIMIT_JSON holds the
+# message). Waits like a quota pause until the reset time of the message, or
+# at the quota interval when it names none, then the same worker session is
+# told to continue. No gate runs for the turn. Returns 0 resumed, 2 stopped
+# while waiting, 1 error.
+quota_limit_gate() {
+  local project="$1" kind="$2" change="$3" phase="$4"
+  local base="{}" limit reset now poll until eval rc provider
+  limit="${BOSS_TURN_LIMIT_JSON:-null}"
+  [ "$limit" != "null" ] || limit='{}'
+  state_finish_worker_turn "$project"
+  case "$kind" in
+    claude|codex) base="$(quota_evaluate_kinds_json "$project" "$kind" 2>/dev/null || printf '{}')" ;;
+  esac
+  printf '%s' "$base" | jq -e 'type == "object"' >/dev/null 2>&1 || base='{}'
+  reset="$(jq -r '.reset_epoch // empty' <<<"$limit")"
+  now="$(quota_now_epoch)"
+  poll="$(jq -r '.thresholds.poll_s // 60' <<<"$base")"
+  case "$poll" in ''|*[!0-9]*|0) poll=60 ;; esac
+  case "$reset" in ''|*[!0-9]*) reset=""; until=$(( ${now%.*} + poll )) ;; *) until="$reset" ;; esac
+  provider="${kind:-worker}"
+  eval="$(jq -c --arg p "$provider" --arg msg "$(jq -r '.message // ""' <<<"$limit")" --arg rt "$(jq -r '.reset_text // ""' <<<"$limit")" \
+    --arg reset "$reset" --argjson poll "$poll" '
+    . + {eligibility: "blocked", provider: (.provider // $p),
+         providers_blocked: [(.provider // $p)],
+         kinds: (if (.kinds // []) | length > 0 then .kinds else (if $p == "worker" then [] else [$p] end) end),
+         blocking_windows: (if ((.blocking_windows // []) | length) > 0 then .blocking_windows
+            else [{provider: $p, window: "usage_limit", used_percent: null, threshold_percent: null,
+                   resets_at: (if $reset == "" then null else ($reset | tonumber) end),
+                   source: "worker_message", message: $msg, reset_text: (if $rt == "" then null else $rt end)}] end),
+         resume_at: (if $reset == "" then (.resume_at // null) else ($reset | tonumber) end),
+         thresholds: ((.thresholds // {}) + {poll_s: (.thresholds.poll_s // $poll)})}' <<<"$base")" || return 1
+  quota_record_state "$project" "$eval"
+  quota_journal_pause "$project" "$eval" "post_turn" "$change" "$phase"
+  quota_pause_state "$project" "$eval" "post_turn" "$change" "$phase" ""
+  state_update "$project" '.quota_wait.limit_until = $u | .quota_wait.limit_reset_known = ($known == "true") | .quota_wait.limit_message = $m' \
+    --argjson u "$until" --arg known "$([ -n "$reset" ] && printf true || printf false)" --arg m "$(jq -r '.message // ""' <<<"$limit")" || return 1
+  [ -n "$reset" ] || journal_append "$project" "usage limit reached during the $phase turn; the message names no reset time, so the limit is checked every ${poll}s"
+  quota_wait_loop "$project"
+  rc=$?
+  [ "$rc" -eq 2 ] && return 2
+  [ "$rc" -eq 0 ] || return 1
+  return 0
 }
 
 # quota_post_turn_gate <project> <kind> <change> <phase> -- finish ownership
@@ -444,10 +507,27 @@ pause_worker_turn_failure() {
         '{status: $status, change: $change, phase: $phase, operation: $what, at: $at} + (if $sd == null then {} else {settle_diagnostic: $sd} end)')"
       ;;
     3)
+      status="standstill"
+      reason="because the worker made no progress while $what and the turn was stopped$settle_summary"
+      result="$(jq -nc --arg change "$change" --arg phase "$phase" --arg status "$status" --arg what "$what" --arg at "$(now_iso)" --argjson sd "$settle_json" --argjson d "${BOSS_TURN_DETAIL:-{\}}" \
+        '{status: $status, change: $change, phase: $phase, operation: $what, at: $at, cause: {worker_output: ($d.worker_output // "")}} + (if $sd == null then {} else {settle_diagnostic: $sd} end)')"
+      ;;
+    8)
       status="worker_settle_timeout"
-      reason="because the worker did not settle while $what$settle_summary"
+      reason="because the worker session did not become idle before the $what prompt$settle_summary"
       result="$(jq -nc --arg change "$change" --arg phase "$phase" --arg status "$status" --arg what "$what" --arg at "$(now_iso)" --argjson sd "$settle_json" \
         '{status: $status, change: $change, phase: $phase, operation: $what, at: $at} + (if $sd == null then {} else {settle_diagnostic: $sd} end)')"
+      ;;
+    6|7)
+      if [ "$rc" -eq 6 ]; then status="dialog_open"; else status="crashed"; fi
+      cause="$(jq -nc --argjson d "${BOSS_TURN_DETAIL:-{\}}" '{worker_output: ($d.text // $d.worker_output // $d.last_answer // ""), remedy: ($d.remedy // null), harness_error: ($d.error // $d.reason // null)}')"
+      if [ "$status" = "dialog_open" ]; then
+        reason="because the $what worker shows a dialog that needs input: $(jq -r '(.worker_output // "") | gsub("\\s+"; " ") | .[-300:]' <<<"$cause")"
+      else
+        reason="because the $what worker ended without finishing: $(jq -r '(.harness_error // "unknown") | tostring | .[0:300]' <<<"$cause")"
+      fi
+      result="$(jq -nc --arg change "$change" --arg phase "$phase" --arg status "$status" --arg what "$what" --arg at "$(now_iso)" --arg reason "$reason" --argjson cause "$cause" \
+        '{status: $status, change: $change, phase: $phase, operation: $what, reason: $reason, cause: $cause, at: $at}')"
       ;;
     4)
       status="model_mismatch"
@@ -517,6 +597,7 @@ dirty_guard_check_and_pause() {
   local project="$1" context="$2" active="${3:-}" guard kind err paths result
   DIRTY_GUARD_OUTCOME=""
   local ownership_err
+  late_files_adopt "$project" || true
   ownership_err="$(state_read_json "$project" | jq -r '.active.turn_baseline.error // empty' 2>/dev/null || true)"
   if [ -n "$ownership_err" ]; then
     guard="$(jq -nc --arg e "ownership unknown after snapshot failure: $ownership_err" '{kind: "error", error: $e}')"
@@ -1142,6 +1223,13 @@ cmd_run() {
           if [ "$gate_rc" -ne 0 ] && [ "$gate_rc" -ne 3 ]; then exit 1; fi
           model_result="$(exec 8>&-; run_worker_captured "$project" run_exploration "$project" "$active" "$plan_runner" "$branch")" || worker_rc=$?
           if [ "$worker_rc" -ne 0 ]; then
+            if [ "$worker_rc" -eq 5 ]; then
+              quota_limit_gate "$project" "$(quota_runner_kind "$plan_runner")" "$active" "explore"
+              limit_rc=$?
+              if [ "$limit_rc" -eq 2 ]; then outcome="stopped"; stop_loop=1; break; fi
+              if [ "$limit_rc" -ne 0 ]; then exit 1; fi
+              continue
+            fi
             pause_worker_turn_failure "$project" "$active" "$phase" "$worker_rc" "explore"
             outcome="$WORKER_FAILURE_OUTCOME"
             stop_loop=1
@@ -1179,11 +1267,11 @@ cmd_run() {
           if [ "$guard_rc" -eq 1 ]; then
             timeout_result="$(jq -nc --arg change "$active" --arg phase "explore" --arg at "$(now_iso)" \
               --argjson g "$guard_json" --argjson sd "$guard_settle" '
-              {status: "worker_settle_timeout", change: $change, phase: $phase,
+              {status: "standstill", change: $change, phase: $phase,
                operation: "explore", artifact_guard: $g, at: $at}
               + (if $sd == null then {} else {settle_diagnostic: $sd} end)')"
             if pause_change "$project" "because the worker remained active during the explore artifact guard" "$timeout_result" "$timeout_result"; then
-              outcome="worker_settle_timeout"
+              outcome="standstill"
             else
               outcome="${PAUSE_OUTCOME:-stopped}"
             fi
@@ -1228,6 +1316,13 @@ cmd_run() {
           worker_turn_note "$project" "$active" apply apply
           model_result="$(exec 8>&-; run_worker_captured "$project" run_apply_prompt "$project" "$active" "$apply_runner" "$apply_prompt" "$runner_name")" || worker_rc=$?
           if [ "$worker_rc" -ne 0 ]; then
+            if [ "$worker_rc" -eq 5 ]; then
+              quota_limit_gate "$project" "$(quota_runner_kind "$apply_runner")" "$active" "apply"
+              limit_rc=$?
+              if [ "$limit_rc" -eq 2 ]; then outcome="stopped"; stop_loop=1; break; fi
+              if [ "$limit_rc" -ne 0 ]; then exit 1; fi
+              continue
+            fi
             pause_worker_turn_failure "$project" "$active" "$phase" "$worker_rc" "apply"
             outcome="$WORKER_FAILURE_OUTCOME"
             stop_loop=1
@@ -1376,8 +1471,18 @@ cmd_run() {
             journal_append "$project" "returning $test_result test gate for $active to the apply worker (round $((fix_rounds + 1))/$effective_apply)"
             local fix_worker_rc=0
             if [ "$resume_kind" = "tests_failed" ]; then mark_policy_fix_dispatch "$project"; fi
+            local tree_before
+            tree_before="$(turn_tree_fingerprint "$project")"
             model_result="$(exec 8>&-; run_worker_captured "$project" run_apply_prompt "$project" "$active" "$apply_runner" "$fix_prompt" "$runner_name")" || fix_worker_rc=$?
             if [ "$fix_worker_rc" -ne 0 ]; then
+              if [ "$fix_worker_rc" -eq 5 ]; then
+                quota_limit_gate "$project" "$(quota_runner_kind "$apply_runner")" "$active" "test"
+                limit_rc=$?
+                [ "$limit_rc" -ne 0 ] || state_update "$project" '.resume_dispatch = {kind: "tests_failed", source: "limit_reached", test: .last_test} | .updated_at = $at' --arg at "$(now_iso)"
+                if [ "$limit_rc" -eq 2 ]; then outcome="stopped"; stop_loop=1; break; fi
+                if [ "$limit_rc" -ne 0 ]; then exit 1; fi
+                continue
+              fi
               pause_worker_turn_failure "$project" "$active" "$phase" "$fix_worker_rc" "apply"
               outcome="$WORKER_FAILURE_OUTCOME"
               stop_loop=1
@@ -1385,6 +1490,19 @@ cmd_run() {
             fi
             questions_mark_delivered "$project" "$active" test_fix
             if turn_raised_question "$project" "$active"; then continue; fi
+            if [ "$tree_before" = "$(turn_tree_fingerprint "$project")" ]; then
+              # The fix turn changed no code: the red gate result is still
+              # valid, so the gate does not run again.
+              journal_append "$project" "test-fix turn for $active changed no code; the $test_result gate result stays valid and the gate does not run again"
+              chat_message_add "$project" no_effect "$active" \
+                "The test-fix turn for $active ended without any change to the code, so the red gate result stays valid and the gate was not run again. The fix attempt counts against the budget." \
+                "Look at what the worker answered, or let the loop prompt it again." "" "no_effect:$active:$(now_ms)" '{}' || true
+              state_update "$project" '
+                .apply_fix_rounds = ((.apply_fix_rounds // 0) + 1)
+                | .resume_dispatch = {kind: "tests_failed", source: "no_change", test: .last_test}
+                | .updated_at = $at' --arg at "$(now_iso)"
+              continue
+            fi
             if [ "$(jq -r '.resume_dispatch.source // ""' <<<"$project_state")" = "project_policy" ]; then
               state_update "$project" '
                 .resume_dispatch = null | .apply_fix_rounds = ((.apply_fix_rounds // 0) + 1)
@@ -1522,6 +1640,14 @@ cmd_run() {
               fi
               review_out="$(exec 8>&-; run_worker_captured "$project" review_worker_turn "$project" "$active" "$review_runner" "$stale_review_file")" || review_rc=$?
               if [ "$review_rc" -ne 0 ]; then
+                if [ "$review_rc" -eq 5 ]; then
+                  quota_limit_gate "$project" "$(quota_runner_kind "$review_runner")" "$active" "review"
+                  limit_rc=$?
+                  [ "$limit_rc" -ne 0 ] || state_update "$project" '(if .review_checkpoint.state? == "dispatching" then .review_checkpoint.state = "pending" else . end)'
+                  if [ "$limit_rc" -eq 2 ]; then outcome="stopped"; stop_loop=1; break; fi
+                  if [ "$limit_rc" -ne 0 ]; then exit 1; fi
+                  continue
+                fi
                 pause_worker_turn_failure "$project" "$active" "$phase" "$review_rc" "review"
                 outcome="$WORKER_FAILURE_OUTCOME"
                 stop_loop=1
@@ -1630,6 +1756,14 @@ cmd_run() {
               ' || die_json "review_state_failed" "cannot record the review fix dispatch"
               model_result="$(exec 8>&-; run_worker_captured "$project" run_apply_prompt "$project" "$active" "$apply_runner" "$fix_prompt" "$runner_name")" || review_fix_rc=$?
               if [ "$review_fix_rc" -ne 0 ]; then
+                if [ "$review_fix_rc" -eq 5 ]; then
+                  quota_limit_gate "$project" "$(quota_runner_kind "$apply_runner")" "$active" "review"
+                  limit_rc=$?
+                  [ "$limit_rc" -ne 0 ] || state_update "$project" '(if .review_checkpoint.state? == "dispatching" then .review_checkpoint.state = "pending" else . end)'
+                  if [ "$limit_rc" -eq 2 ]; then outcome="stopped"; stop_loop=1; break; fi
+                  if [ "$limit_rc" -ne 0 ]; then exit 1; fi
+                  continue
+                fi
                 pause_worker_turn_failure "$project" "$active" "$phase" "$review_fix_rc" "apply"
                 outcome="$WORKER_FAILURE_OUTCOME"
                 stop_loop=1

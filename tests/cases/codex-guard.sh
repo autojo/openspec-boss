@@ -111,12 +111,12 @@ chmod +x "$STUB/codex-working-hook.sh"
 out="$(HERDR_NO_ARTIFACTS=1 HERDR_PROMPT_HOOK="$STUB/codex-working-hook.sh" \
   HERDR_STUB_AGENT_STATUS_FILE="$STUB/codex-working.status" \
   HERDR_STUB_SESSION_ID=ses-working BOSS_CODEX_SESSIONS_DIR="$STUB/no-codex-sessions" \
-  BOSS_CODEX_SETTLE_QUIET_MS=200 BOSS_CODEX_SETTLE_POLL_MS=50 BOSS_AGENT_SETTLE_TIMEOUT_MS=700 \
-  run_boss run --project "$P_CUW" --once --json)"
+  BOSS_CODEX_SETTLE_QUIET_MS=200 BOSS_CODEX_SETTLE_POLL_MS=50 BOSS_WORKERS_STANDSTILL_MS=700 \
+  run_boss_decide "$P_CUW" inspect run --project "$P_CUW" --once --json)"
 cuw_req="$(jq -c '.pending_request // null' "$P_CUW/.boss/state.json")"
-check_eq "codex unreadable working: timeout instead of fallback settle" "worker_settle_timeout" "$(printf '%s' "$out" | jq -r '.outcome')"
-check_eq "codex unreadable working: request kind" "worker_settle_timeout" "$(printf '%s' "$cuw_req" | jq -r '.kind')"
-check_eq "codex unreadable working: diagnostic timeout" "timeout" "$(jq -r '.settle_diagnostic.reason // empty' "$P_CUW/.boss/state.json")"
+check_eq "codex unreadable working: standstill instead of fallback settle" "standstill" "$(printf '%s' "$out" | jq -r '.outcome')"
+check_eq "codex unreadable working: request kind" "standstill" "$(printf '%s' "$cuw_req" | jq -r '.kind')"
+check_eq "codex unreadable working: diagnostic standstill" "standstill" "$(jq -r '.settle_diagnostic.reason // empty' "$P_CUW/.boss/state.json")"
 check_eq "codex unreadable working: active change preserved" "codex-working" "$(jq -r '.active_change // empty' "$P_CUW/.boss/state.json")"
 
 # A Codex worker whose session continues to show activity times out with the
@@ -131,6 +131,7 @@ printf '{"type":"session_meta","payload":{"id":"ses-stuck"},"timestamp":%s}\n' "
 cat >"$STUB/stuck-hook.sh" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in *"Explore the change"*) ;; *) exit 0 ;; esac
+printf 'working' >"$HERDR_STUB_AGENT_STATUS_FILE"
 (
   i=0
   while [ "$i" -lt 100 ]; do
@@ -144,18 +145,20 @@ EOF
 chmod +x "$STUB/stuck-hook.sh"
 out="$(HERDR_NO_ARTIFACTS=1 HERDR_PROMPT_HOOK="$STUB/stuck-hook.sh" \
   HERDR_STUB_SESSION_ID=ses-stuck CODEX_STUCK_SESSION="$STUCK_SESSION" \
+  HERDR_STUB_AGENT_STATUS_FILE="$STUB/stuck.status" \
   CODEX_STUCK_STOP="$STUB/stuck-stop" \
   BOSS_CODEX_SESSIONS_DIR="$STUB/codex-stuck" \
   BOSS_CODEX_SETTLE_QUIET_MS=500 BOSS_CODEX_SETTLE_POLL_MS=50 \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=1000 \
-  run_boss run --project "$P_CSS" --once --json)"
+  BOSS_WORKERS_STANDSTILL_MS=1000 \
+  run_boss_decide "$P_CSS" inspect run --project "$P_CSS" --once --json)"
 : >"$STUB/stuck-stop"
+printf '%s' "$out" >"$STUB/stuck.out"
 stuck_req="$(jq -c '.pending_request // null' "$P_CSS/.boss/state.json")"
-check_eq "codex settle stuck: named timeout outcome" "worker_settle_timeout" "$(printf '%s' "$out" | jq -r '.outcome')"
-check_eq "codex settle stuck: request kind" "worker_settle_timeout" "$(printf '%s' "$stuck_req" | jq -r '.kind')"
-check_eq "codex settle stuck: diagnostic timeout" "timeout" "$(jq -r '.settle_diagnostic.reason // empty' "$P_CSS/.boss/state.json")"
+check_eq "codex settle stuck: named standstill outcome" "standstill" "$(printf '%s' "$out" | jq -r '.outcome')"
+check_eq "codex settle stuck: request kind" "standstill" "$(printf '%s' "$stuck_req" | jq -r '.kind')"
+check_eq "codex settle stuck: diagnostic standstill" "standstill" "$(jq -r '.settle_diagnostic.reason // empty' "$P_CSS/.boss/state.json")"
 check_eq "codex settle stuck: active change preserved" "codex-stuck" "$(jq -r '.active_change // empty' "$P_CSS/.boss/state.json")"
-check_contains "codex settle stuck: journal timeout evidence" "reason=timeout" "$(cat "$P_CSS/.boss/journal.md")"
+check_contains "codex settle stuck: journal standstill" "standstill" "$(cat "$P_CSS/.boss/journal.md")"
 
 # Bounded artifact guard: activity and late artifact writes extend the guard,
 # and it advances as soon as all artifacts are ready.
@@ -361,7 +364,7 @@ chmod +x "$STUB/deadline-activity.sh"
 age_rc=0
 guard_age_out="$(HERDR_STUB_SESSION_ID=ses-none BOSS_CODEX_SESSIONS_DIR="$STUB/no-codex-sessions" \
   BOSS_CODEX_SETTLE_QUIET_MS=200 BOSS_ARTIFACT_GUARD_POLL_MS=50 \
-  BOSS_ARTIFACT_GUARD_TIMEOUT_MS=800 BOSS_ARTIFACT_GUARD_MAX_TIMEOUT_MS=5000 \
+  BOSS_ARTIFACT_GUARD_TIMEOUT_MS=800 \
   bash -c '. "$1/runtime/bin/boss-lib.sh"; . "$1/runtime/bin/boss-apply.sh"; guard_plan_artifacts "$2" guard-deadline' \
   _ "$ROOT" "$P_AGE")" || age_rc=$?
 : >"$STUB/deadline-activity.stop"
@@ -370,7 +373,7 @@ check_eq "artifact guard deadline: outcome ready" "artifacts_ready" "$(printf '%
 check_eq "artifact guard deadline: elapsed exceeds initial timeout" "true" \
   "$(printf '%s' "$guard_age_out" | jq -r '(.elapsed_ms // 0) >= 900')"
 check_eq "artifact guard deadline: extension recorded within cap" "true" \
-  "$(printf '%s' "$guard_age_out" | jq -r '(.extended_ms // 0) > 0 and (.timeout_ms == 800) and (.max_timeout_ms == 5000)')"
+  "$(printf '%s' "$guard_age_out" | jq -r '(.extended_ms // 0) > 0 and (.timeout_ms == 800)')"
 
 # Active worker never becomes quiet: guard ends in the existing settle timeout
 # outcome through the explore branch, preserving the active change.
@@ -381,24 +384,24 @@ printf -- '- [ ] guard-timeout — pending\n' >"$P_AGT/openspec/queue.md"
 cat >"$STUB/guard-timeout-hook.sh" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
-  *"Explore the change"*) printf 'working' >"$HERDR_STUB_AGENT_STATUS_FILE" ;;
+  *"Explore the change"*) ( sleep 1.5; printf 'working' >"$HERDR_STUB_AGENT_STATUS_FILE" ) >/dev/null 2>&1 & ;;
 esac
 exit 0
 EOF
 chmod +x "$STUB/guard-timeout-hook.sh"
 out="$(HERDR_NO_ARTIFACTS=1 HERDR_PROMPT_HOOK="$STUB/guard-timeout-hook.sh" \
   HERDR_STUB_AGENT_STATUS_FILE="$STUB/guard-timeout.status" \
-  BOSS_ARTIFACT_GUARD_TIMEOUT_MS=700 BOSS_ARTIFACT_GUARD_MAX_TIMEOUT_MS=1200 \
+  BOSS_ARTIFACT_GUARD_TIMEOUT_MS=700 \
   BOSS_ARTIFACT_GUARD_POLL_MS=50 BOSS_CODEX_SETTLE_QUIET_MS=300 \
   run_boss run --project "$P_AGT" --once --json)"
 agt_req="$(jq -c '.pending_request // null' "$P_AGT/.boss/state.json")"
-check_eq "artifact guard timeout: outcome" "worker_settle_timeout" "$(printf '%s' "$out" | jq -r '.outcome')"
-check_eq "artifact guard timeout: request kind" "worker_settle_timeout" "$(printf '%s' "$agt_req" | jq -r '.kind')"
-check_eq "artifact guard timeout: guard outcome" "worker_settle_timeout" \
+check_eq "artifact guard timeout: outcome" "standstill" "$(printf '%s' "$out" | jq -r '.outcome')"
+check_eq "artifact guard timeout: request kind" "standstill" "$(printf '%s' "$agt_req" | jq -r '.kind')"
+check_eq "artifact guard timeout: guard outcome" "standstill" \
   "$(jq -r '.artifact_guard.outcome // empty' "$P_AGT/.boss/state.json")"
-check_eq "artifact guard timeout: bounded extension cap recorded" "700/1200" \
-  "$(jq -r '"\(.artifact_guard.timeout_ms)/\(.artifact_guard.max_timeout_ms)"' "$P_AGT/.boss/state.json")"
-check_eq "artifact guard timeout: last result carries guard" "worker_settle_timeout" \
+check_eq "artifact guard timeout: window recorded, no cap" "700" \
+  "$(jq -r '.artifact_guard.timeout_ms' "$P_AGT/.boss/state.json")"
+check_eq "artifact guard timeout: last result carries guard" "standstill" \
   "$(jq -r '.last_result.artifact_guard.outcome // empty' "$P_AGT/.boss/state.json")"
 check_eq "artifact guard timeout: active change preserved" "guard-timeout" \
   "$(jq -r '.active_change // empty' "$P_AGT/.boss/state.json")"
@@ -406,7 +409,7 @@ check_eq "artifact guard timeout: phase preserved" "explore" \
   "$(jq -r '.phase // empty' "$P_AGT/.boss/state.json")"
 check_eq "artifact guard timeout: apply never started" "0" \
   "$(grep -c '^apply$' "$HERDR_STUB_LOG" || true)"
-check_contains "artifact guard timeout: journal outcome" "artifact guard for guard-timeout: outcome=worker_settle_timeout" \
+check_contains "artifact guard timeout: journal outcome" "artifact guard for guard-timeout: outcome=standstill" \
   "$(cat "$P_AGT/.boss/journal.md")"
 
 # A quiet worker with genuinely missing artifacts still pauses with

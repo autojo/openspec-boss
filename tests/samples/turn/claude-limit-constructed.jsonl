@@ -1,0 +1,4 @@
+{"type": "user", "timestamp": "2026-12-23T22:46:40.000Z", "message": {"role": "user", "content": "fix the tests"}}
+{"type": "assistant", "timestamp": "2026-12-23T22:46:41.000Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "npm test"}}], "stop_reason": "tool_use"}}
+{"type": "user", "timestamp": "2026-12-23T22:46:49.000Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}
+{"type": "assistant", "timestamp": "2026-12-23T22:46:49.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Claude AI usage limit reached|1798070000"}], "stop_reason": "stop_sequence", "model": "<synthetic>"}, "isApiErrorMessage": true}

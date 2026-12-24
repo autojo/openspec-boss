@@ -66,6 +66,8 @@ again after an attach.
 | `worker_question` | Answer or present each question, see “Decide or ask” |
 | `decision_needed` | The loop stopped with a request; read the cause and remedy, then decide or present it |
 | `standstill` | Work does not move on, for example because a commit hook rejected the parking commit; name the cause and fix or present it |
+| `long_turn` | A worker has run long and still progresses; nothing to decide, mention it if asked |
+| `no_effect` | A test-fix turn changed no code, so the gate did not run again; look at the worker's answer |
 | `change_finished` | Tell the operator in plain language what was built, tested, reviewed and decided, and name open notes; `boss summary <change>` shows it again |
 | `run_failed` | Name the cause and what must happen next |
 | `queue_empty` | Say so and ask for or suggest the next change |
@@ -319,8 +321,8 @@ polling; it records `delivered_by: "terminal-session"` and `fallback: true` in
 `settle_diagnostic` and the journal. Busy sessions, running jobs, failed
 outcomes, pre-prompt idle markers and unreadable session, active, job or
 message evidence stay on the fail-closed paths: unreadable evidence pauses
-with `worker_settle_unavailable` and timeout with `worker_settle_timeout`.
-While waiting, a bounded live `settle_diagnostic` in state, status (text and
+with `worker_settle_unavailable` (after `[workers] read_failure_min`) and a
+turn without progress ends as `standstill`. While waiting, a bounded live `settle_diagnostic` in state, status (text and
 JSON), the queue status tab and the journal shows delivered, message
 count/pages, `history_capped`, active, jobs, idle/outcome and elapsed wait; the
 delivery path clears it and the fallback marks it settled. Stub environments
@@ -331,8 +333,8 @@ session-rollout and project-activity evidence: a clear turn-completion record
 settles immediately, otherwise the terminal state must stay quiet for
 `BOSS_CODEX_SETTLE_QUIET_MS` (default 15000 ms). No readable evidence keeps
 the Herdr fallback only while Herdr is terminal; a worker still working waits
-or times out, and continuing activity times out with `worker_settle_timeout`.
-The evidence fields are recorded in `settle_diagnostic` and the journal. After
+keeps waiting, and continuing activity alone never ends a turn; no progress for
+`standstill_min` is a `standstill`. The evidence fields are recorded in `settle_diagnostic` and the journal. After
 an explore plan worker settles, a bounded artifact guard keeps waiting while
 worker or artifact writes continue for all worker kinds and advances as soon
 as proposal, specs, design and tasks are ready; Codex workers wait through the
@@ -340,9 +342,9 @@ bounded stabilization window before pausing with `artifacts_missing` once
 quiet and incomplete, while non-Codex workers pause once genuinely quiet. The
 guard records artifact mtimes and worker activity in state (`artifact_guard`),
 journal and request context. Its initial deadline is
-`BOSS_ARTIFACT_GUARD_TIMEOUT_MS` and slides forward while activity continues up
-to `BOSS_ARTIFACT_GUARD_MAX_TIMEOUT_MS` (default four times the initial timeout);
-a worker still active at the cap ends with `worker_settle_timeout`. Complete
+`BOSS_ARTIFACT_GUARD_TIMEOUT_MS` and slides forward with every new session or
+file activity, without a cap; a worker that shows no new activity for that
+window ends the guard with `standstill`. Complete
 prewritten changes still skip exploration.
 
 ## Operator requests
@@ -373,6 +375,17 @@ is needed. For an unsupervised run, give the explicit `boss resume` command.
   rounds for this occurrence) and `inspect` (stay paused). Extra rounds from
   `continue-extra` apply only for the current window, never to later changes,
   later windows or other projects.
+- A worker turn ends with one outcome: `finished`, `question`, `limit_reached`,
+  `dialog_open`, `standstill` or `crashed`. `question` arrives as a worker
+  question (answer it with `boss answer`). `limit_reached` waits for the reset
+  and continues the same session without a gate. `dialog_open` and `crashed`
+  stop with the dialog text or last output and offer `retry` and `inspect`.
+  A `standstill` request keeps the worker running and offers `wait`, `prompt`
+  (prompt the same session again) and `inspect` (stop the turn); progress
+  closes it by itself. A `long_turn` message is only a notice. A fix turn that
+  changed no code brings a `no_effect` message and no new gate. `[workers]`
+  in `boss.toml` sets `standstill_min`, `long_turn_notice_min`,
+  `leftover_job_grace_min` and `read_failure_min`.
 - Other actionable stops (`prompt_failed`, `worker_settle_unavailable`,
   `worker_settle_timeout`, `model_mismatch`, `dirty_workspace`,
   `snapshot_error`, `archive_failed`, `artifacts_missing`,

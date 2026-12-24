@@ -1,0 +1,7 @@
+{"timestamp": "2026-12-23T23:14:05.000Z", "type": "event_msg", "payload": {"type": "task_started", "started_at": 1798035305}}
+{"timestamp": "2026-12-23T23:14:07.000Z", "type": "response_item", "payload": {"type": "custom_tool_call", "status": "completed", "name": "exec", "input": "const r = await tools.exec_command({\n  cmd: \"echo hello\"\n})"}}
+{"timestamp": "2026-12-23T23:14:19.000Z", "type": "response_item", "payload": {"type": "custom_tool_call_output", "output": "hello"}}
+{"timestamp": "2026-12-23T23:14:19.000Z", "type": "event_msg", "payload": {"type": "token_count"}}
+{"timestamp": "2026-12-23T23:14:20.000Z", "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "PONG", "duration_ms": 14446}}
+{"timestamp": "2026-12-23T23:14:20.000Z", "type": "event_msg", "payload": {"type": "thread_settings_applied"}}
+{"timestamp": "2026-12-23T23:14:20.000Z", "type": "event_msg", "payload": {"type": "item_completed"}}

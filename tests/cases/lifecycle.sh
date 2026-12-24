@@ -308,4 +308,27 @@ check_eq "archive fail: no archive dir" "0" "$(ls -d "$P_ARCH"/openspec/changes/
 check_eq "archive fail: branch kept" "boss/archive-fail" "$(git -C "$P_ARCH" branch --show-current)"
 check_eq "archive fail: base not merged" "0" "$(git -C "$P_ARCH" log master --oneline --grep='apply archive-fail' | wc -l | tr -d ' ')"
 
+# A test-fix turn that changes no code does not run the gate again (the red
+# result stays valid), the chat session is told and the attempt is counted.
+new_stub_state fix-no-change
+P_FNC="$TMP/proj-fix-no-change"
+make_project "$P_FNC" $'[limits]\nmax_apply_fix_rounds = 2' $'[roles]\nplan = "opencode"\napply = "opencode"'
+cat >"$STUB/fnc-gate.sh" <<'GATEEOF'
+#!/usr/bin/env bash
+echo "1 passed, 1 failed"
+exit 1
+GATEEOF
+chmod +x "$STUB/fnc-gate.sh"
+sed -i "s|^command = .*|command = \"$STUB/fnc-gate.sh\"|" "$P_FNC/boss.toml"
+seed_change "$P_FNC" "fnc-one"
+git -C "$P_FNC" add openspec/changes/fnc-one
+git -C "$P_FNC" commit -qm "seed fnc-one"
+seed_quota_active_state "$P_FNC" "fnc-one" apply
+out="$(HERDR_NEVER_FIX=1 HERDR_FIX_NOTHING=1 run_boss run --project "$P_FNC" --once --json)"
+check_eq "fix no change: budget pause after the counted attempts" "tests_failed" "$(printf '%s' "$out" | jq -r '.outcome')"
+check_eq "fix no change: the gate ran once" "1" "$(grep -c 'test gate for fnc-one: fail' "$P_FNC/.boss/journal.md" || true)"
+check_contains "fix no change: reason journalled" "changed no code" "$(cat "$P_FNC/.boss/journal.md")"
+check_eq "fix no change: the chat session was told" "true" "$(python3 "$ROOT/runtime/lib/boss_state.py" inbox-list "$P_FNC" | jq -e 'any(.[]; .kind == "no_effect")' >/dev/null && echo true || echo false)"
+check_eq "fix no change: each fix prompt was sent" "2" "$(grep -c '^test-fix$' "$HERDR_STUB_LOG" || true)"
+
 finish_case

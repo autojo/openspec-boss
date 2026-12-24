@@ -1,0 +1,23 @@
+[
+ {
+  "id": "msg_a2",
+  "time": {
+   "created": 1798066004000
+  },
+  "type": "idle",
+  "outcome": "failed",
+  "error": {
+   "type": "provider.rate-limit",
+   "message": "Usage limit reached for this plan"
+  }
+ },
+ {
+  "id": "msg_a1",
+  "time": {
+   "created": 1798066000000
+  },
+  "text": "fix the tests",
+  "files": [],
+  "type": "user"
+ }
+]

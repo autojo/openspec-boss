@@ -1,0 +1,2 @@
+{"timestamp": "2026-12-23T22:46:40.000Z", "type": "event_msg", "payload": {"type": "task_started"}}
+{"timestamp": "2026-12-23T22:46:43.000Z", "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "Which database should I target?"}}

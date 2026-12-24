@@ -150,17 +150,17 @@ fi
 printf '{"data":{"id":"%s","model":{"id":"deepseek-flash","providerID":"deepseek","variant":"max"},"time":{"busy":%s,"idle":0}}}\n' "\$OPENCODE_STUB_SESSION_ID" "\$now"
 EOF
 chmod +x "$STUB/or-busy-api.sh"
-out="$(BOSS_OPENCODE_SESSION_WAIT_MS=200 BOSS_AGENT_SETTLE_TIMEOUT_MS=100 \
+out="$(BOSS_OPENCODE_SESSION_WAIT_MS=200 BOSS_WORKERS_STANDSTILL_MS=100 \
   HERDR_STUB_LAST_PROMPT_FILE="$STUB/or-busy-prompt" \
   HERDR_STUB_START_MARKER="$STUB/or-busy-started" \
   OPENCODE_STUB_SESSION_ID=ses-or-busy OPENCODE_STUB_SESSION_MARKER="$STUB/or-busy-started" \
   OPENCODE_STUB_API_SCRIPT="$STUB/or-busy-api.sh" \
-  run_boss run --project "$P_OR_WT" --once --json)"
+  run_boss_decide "$P_OR_WT" inspect run --project "$P_OR_WT" --once --json)"
 or_wt_req="$(jq -c '.pending_request // null' "$P_OR_WT/.boss/state.json")"
-check_eq "or settle timeout: outcome" "worker_settle_timeout" "$(printf '%s' "$out" | jq -r '.outcome')"
-check_eq "or settle timeout: request kind" "worker_settle_timeout" "$(printf '%s' "$or_wt_req" | jq -r '.kind')"
-check_eq "or settle timeout: choices" "retry,inspect" "$(printf '%s' "$or_wt_req" | jq -r '[.choices[].id] | join(",")')"
-check_eq "or settle timeout: context" "worker_settle_timeout|explore" "$(printf '%s' "$or_wt_req" | jq -r '"\(.context.status)|\(.context.phase)"')"
+check_eq "or standstill: outcome" "standstill" "$(printf '%s' "$out" | jq -r '.outcome')"
+check_eq "or standstill: request kind" "standstill" "$(printf '%s' "$or_wt_req" | jq -r '.kind')"
+check_eq "or standstill: choices" "wait,prompt,inspect" "$(printf '%s' "$or_wt_req" | jq -r '[.choices[].id] | join(",")')"
+check_eq "or standstill: context" "standstill|explore" "$(printf '%s' "$or_wt_req" | jq -r '"\(.context.status)|\(.context.phase)"')"
 
 # Stalled Codex prompt with a session model switch (the low-quota nudge case).
 new_stub_state codex-prompt-drift

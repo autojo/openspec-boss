@@ -97,6 +97,9 @@ cmd_doctor() {
     local limits_desc
     limits_desc="$(config_limits_json "$project" "$cfg" 2>/dev/null | jq -r '"max_apply_fix_rounds=\(.max_apply_fix_rounds); max_review_rounds=\(.max_review_rounds)"' 2>/dev/null || true)"
     [ -n "$limits_desc" ] || limits_desc="cannot resolve [limits] configuration"
+    if [ -n "${BOSS_AGENT_SETTLE_TIMEOUT_MS:-}" ]; then
+      doctor_add settle_timeout_variable warn "BOSS_AGENT_SETTLE_TIMEOUT_MS has no effect any more; a worker turn has no fixed maximum, set [workers] standstill_min in boss.toml instead"
+    fi
     doctor_add limits ok "$limits_desc"
 
     local queue_json qchange qrole qrunner queue_valid=1 queue_count=0 queue_issues="" queue_configured="" queue_id

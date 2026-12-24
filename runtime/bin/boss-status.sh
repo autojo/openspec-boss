@@ -143,6 +143,8 @@ status_build_json() {
         last_review: $last_review,
         last_result: ($s.last_result // null),
         settle_diagnostic: ($s.settle_diagnostic // null),
+        turn_progress: ($s.turn_progress // null),
+        last_turn: ($s.last_turn // null),
         artifact_guard: ($s.artifact_guard // null),
         model: ($s.model // $worker.model // null),
         model_pin: ($s.model_pin // $worker.model_pin // null),
@@ -350,6 +352,9 @@ cmd_status() {
          (if ($p.role // null) != null then " role=\($p.role)" else "" end) +
          (if ($p.session_id // null) != null then " session=\($p.session_id)" else "" end) +
          (if ($p.restored // false) then " restored=true" else " restored=false" end)
+     else empty end),
+    (if .turn_progress != null then
+       "worker turn: running \((.turn_progress.idle_ms // 0) / 1000 | floor)s since the last progress (\(.turn_progress.mode // "?"), herdr \(.turn_progress.herdr_state // "?"))"
      else empty end),
     (if .settle_diagnostic != null then
        (.settle_diagnostic) as $sd

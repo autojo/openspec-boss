@@ -1,0 +1,23 @@
+[
+ {
+  "id": "msg_2a51b5da1001h2e8rmQ0Am16vk",
+  "time": {
+   "created": 1798066363809
+  },
+  "type": "idle",
+  "outcome": "failed",
+  "error": {
+   "type": "provider.no-route",
+   "message": "Model unavailable: deepseek/does-not-exist"
+  }
+ },
+ {
+  "id": "msg_2a51b5d90001ZjSdpj3a2NBmks",
+  "time": {
+   "created": 1798066363802
+  },
+  "text": "hi",
+  "files": [],
+  "type": "user"
+ }
+]

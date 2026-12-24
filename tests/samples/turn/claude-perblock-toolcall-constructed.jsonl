@@ -1,0 +1,2 @@
+{"type": "user", "timestamp": "2026-12-23T22:46:40.000Z", "message": {"role": "user", "content": "go"}}
+{"type": "assistant", "timestamp": "2026-12-23T22:46:40.000Z", "message": {"role": "assistant", "model": "claude-opus", "content": [{"type": "text", "text": "I will run the tests."}], "stop_reason": "tool_use"}}

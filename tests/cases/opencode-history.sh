@@ -234,7 +234,7 @@ out="$(HERDR_PROMPT_HOOK="$OC_HOOK_SCRIPT" \
   OC_PAGED_PAGE_SIZE=50 OC_PAGED_QUERY_LOG="$STUB/query.log" \
   OPENCODE_STUB_SESSION_ID=ses-h78 OPENCODE_STUB_SESSION_MARKER="$STUB/h78-started" \
   HERDR_STUB_START_MARKER="$STUB/h78-started" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=10000 \
+  BOSS_WORKERS_STANDSTILL_MS=10000 \
   run_boss run --project "$P_OC_H78" --once --json)"
 check_eq "opencode paged 78: settles" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode paged 78: test gate ran" "true" "$(grep -q 'test gate for oc-h78' "$P_OC_H78/.boss/journal.md" && echo true || echo false)"
@@ -253,7 +253,7 @@ out="$(HERDR_PROMPT_HOOK="$OC_HOOK_SCRIPT" \
   OC_PAGED_PAGE_SIZE=200 OC_PAGED_QUERY_LOG="$STUB/query.log" \
   OPENCODE_STUB_SESSION_ID=ses-h250 OPENCODE_STUB_SESSION_MARKER="$STUB/h250-started" \
   HERDR_STUB_START_MARKER="$STUB/h250-started" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=10000 \
+  BOSS_WORKERS_STANDSTILL_MS=10000 \
   run_boss run --project "$P_OC_H250" --once --json)"
 check_eq "opencode paged 250: settles" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode paged 250: test gate ran" "true" "$(grep -q 'test gate for oc-h250' "$P_OC_H250/.boss/journal.md" && echo true || echo false)"
@@ -274,7 +274,7 @@ out="$(HERDR_PROMPT_HOOK="$OC_HOOK_SCRIPT" \
   OC_PAGED_PAGE_SIZE=200 OC_PAGED_QUERY_LOG="$STUB/query.log" \
   OPENCODE_STUB_SESSION_ID=ses-fb OPENCODE_STUB_SESSION_MARKER="$STUB/fb-started" \
   HERDR_STUB_START_MARKER="$STUB/fb-started" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=10000 \
+  BOSS_WORKERS_STANDSTILL_MS=10000 \
   run_boss run --project "$P_OC_FB" --once --json)"
 check_eq "opencode fallback: settles" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode fallback: test gate ran" "true" "$(grep -q 'test gate for oc-fallback' "$P_OC_FB/.boss/journal.md" && echo true || echo false)"
@@ -302,10 +302,10 @@ out="$(HERDR_PROMPT_HOOK="$OC_HOOK_SCRIPT" \
   OPENCODE_STUB_ACTIVE_FILE="$STUB/active.json" \
   OPENCODE_STUB_SESSION_ID=ses-fba OPENCODE_STUB_SESSION_MARKER="$STUB/fba-started" \
   HERDR_STUB_START_MARKER="$STUB/fba-started" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=2000 \
-  run_boss run --project "$P_OC_FBA" --once --json)"
-check_eq "opencode fallback active: times out" "worker_settle_timeout" "$(printf '%s' "$out" | jq -r '.outcome')"
-check_eq "opencode fallback active: diagnostic timeout" "timeout" "$(jq -r '.settle_diagnostic.reason // empty' "$P_OC_FBA/.boss/state.json")"
+  BOSS_WORKERS_STANDSTILL_MS=2000 \
+  run_boss_decide "$P_OC_FBA" inspect run --project "$P_OC_FBA" --once --json)"
+check_eq "opencode fallback active: times out" "standstill" "$(printf '%s' "$out" | jq -r '.outcome')"
+check_eq "opencode fallback active: diagnostic standstill" "standstill" "$(jq -r '.settle_diagnostic.reason // empty' "$P_OC_FBA/.boss/state.json")"
 check_eq "opencode fallback active: active recorded" "true" "$(jq -r '.settle_diagnostic.active' "$P_OC_FBA/.boss/state.json")"
 check_eq "opencode fallback active: no test gate" "0" "$(grep -c 'test gate for oc-fb-active' "$P_OC_FBA/.boss/journal.md" || true)"
 new_stub_state opencode-fallback-job
@@ -320,9 +320,9 @@ out="$(HERDR_PROMPT_HOOK="$OC_HOOK_SCRIPT" \
   OPENCODE_STUB_JOBS_FILE="$STUB/jobs.json" \
   OPENCODE_STUB_SESSION_ID=ses-fbj OPENCODE_STUB_SESSION_MARKER="$STUB/fbj-started" \
   HERDR_STUB_START_MARKER="$STUB/fbj-started" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=2000 \
-  run_boss run --project "$P_OC_FBJ" --once --json)"
-check_eq "opencode fallback job: times out" "worker_settle_timeout" "$(printf '%s' "$out" | jq -r '.outcome')"
+  BOSS_WORKERS_STANDSTILL_MS=2000 \
+  run_boss_decide "$P_OC_FBJ" inspect run --project "$P_OC_FBJ" --once --json)"
+check_eq "opencode fallback job: times out" "standstill" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode fallback job: diagnostic jobs" "1" "$(jq -r '.settle_diagnostic.running_jobs' "$P_OC_FBJ/.boss/state.json")"
 check_eq "opencode fallback job: no test gate" "0" "$(grep -c 'test gate for oc-fb-job' "$P_OC_FBJ/.boss/journal.md" || true)"
 new_stub_state opencode-fallback-preprompt
@@ -336,9 +336,9 @@ out="$(HERDR_PROMPT_HOOK="$OC_HOOK_SCRIPT" \
   OC_PAGED_MESSAGES_FILE="$STUB/messages.json" OC_PAGED_DETAIL_FILE="$STUB/detail.json" \
   OPENCODE_STUB_SESSION_ID=ses-fbp OPENCODE_STUB_SESSION_MARKER="$STUB/fbp-started" \
   HERDR_STUB_START_MARKER="$STUB/fbp-started" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=2000 \
-  run_boss run --project "$P_OC_FBP" --once --json)"
-check_eq "opencode fallback preprompt: times out" "worker_settle_timeout" "$(printf '%s' "$out" | jq -r '.outcome')"
+  BOSS_WORKERS_STANDSTILL_MS=2000 \
+  run_boss_decide "$P_OC_FBP" inspect run --project "$P_OC_FBP" --once --json)"
+check_eq "opencode fallback preprompt: times out" "standstill" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode fallback preprompt: idle before prompt start" "true" "$(jq -r '.settle_diagnostic.idle < .settle_diagnostic.prompt_start_ms' "$P_OC_FBP/.boss/state.json")"
 check_eq "opencode fallback preprompt: no test gate" "0" "$(grep -c 'test gate for oc-fb-pre' "$P_OC_FBP/.boss/journal.md" || true)"
 # A busy preflight waits for the previous turn to become idle; the previous
@@ -363,10 +363,10 @@ out="$(HERDR_PROMPT_HOOK="$OC_HOOK_SCRIPT" \
   OC_PAGED_PAGE_SIZE=200 \
   OPENCODE_STUB_SESSION_ID=ses-pfi OPENCODE_STUB_ACTIVE_FILE="$STUB/active.json" \
   OPENCODE_STUB_SESSION_MARKER="$STUB/pfi-started" HERDR_STUB_START_MARKER="$STUB/pfi-started" \
-  BOSS_OPENCODE_PREPROMPT_TIMEOUT_MS=5000 BOSS_AGENT_SETTLE_TIMEOUT_MS=3000 \
-  run_boss run --project "$P_OC_PFI" --once --json)"
+  BOSS_OPENCODE_PREPROMPT_TIMEOUT_MS=5000 BOSS_WORKERS_STANDSTILL_MS=3000 \
+  run_boss_decide "$P_OC_PFI" inspect run --project "$P_OC_PFI" --once --json)"
 wait "$pfi_flip" 2>/dev/null || true
-check_eq "opencode fallback preflight idle: times out" "worker_settle_timeout" "$(printf '%s' "$out" | jq -r '.outcome')"
+check_eq "opencode fallback preflight idle: times out" "standstill" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode fallback preflight idle: idle older than actual send" "true" "$(jq -r '.settle_diagnostic.idle < .settle_diagnostic.prompt_start_ms' "$P_OC_PFI/.boss/state.json")"
 check_eq "opencode fallback preflight idle: no test gate" "0" "$(grep -c 'test gate for oc-fb-pfi' "$P_OC_PFI/.boss/journal.md" || true)"
 new_stub_state opencode-fallback-failed
@@ -380,9 +380,9 @@ out="$(HERDR_PROMPT_HOOK="$OC_HOOK_SCRIPT" \
   OC_PAGED_MESSAGES_FILE="$STUB/messages.json" OC_PAGED_DETAIL_FILE="$STUB/detail.json" \
   OPENCODE_STUB_SESSION_ID=ses-fbf OPENCODE_STUB_SESSION_MARKER="$STUB/fbf-started" \
   HERDR_STUB_START_MARKER="$STUB/fbf-started" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=2000 \
-  run_boss run --project "$P_OC_FBF" --once --json)"
-check_eq "opencode fallback failed: times out" "worker_settle_timeout" "$(printf '%s' "$out" | jq -r '.outcome')"
+  BOSS_WORKERS_STANDSTILL_MS=2000 \
+  run_boss_decide "$P_OC_FBF" inspect run --project "$P_OC_FBF" --once --json)"
+check_eq "opencode fallback failed: times out" "standstill" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode fallback failed: outcome recorded" "failed" "$(jq -r '.settle_diagnostic.outcome' "$P_OC_FBF/.boss/state.json")"
 
 # Unreadable active/job evidence keeps the unavailable-evidence path.
@@ -398,7 +398,7 @@ out="$(HERDR_PROMPT_HOOK="$OC_HOOK_SCRIPT" \
   OPENCODE_STUB_ACTIVE_FILE="$STUB/active-bad.json" \
   OPENCODE_STUB_SESSION_ID=ses-ua OPENCODE_STUB_SESSION_MARKER="$STUB/ua-started" \
   HERDR_STUB_START_MARKER="$STUB/ua-started" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=2000 \
+  BOSS_WORKERS_STANDSTILL_MS=2000 \
   run_boss run --project "$P_OC_UA" --once --json)"
 check_eq "opencode unreadable active: pauses unavailable" "worker_settle_unavailable" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode unreadable active: diagnostic reason" "unreadable_active" "$(jq -r '.settle_diagnostic.reason // empty' "$P_OC_UA/.boss/state.json")"
@@ -415,7 +415,7 @@ out="$(HERDR_PROMPT_HOOK="$OC_HOOK_SCRIPT" \
   OPENCODE_STUB_JOBS_FILE="$STUB/jobs-bad.json" \
   OPENCODE_STUB_SESSION_ID=ses-uj OPENCODE_STUB_SESSION_MARKER="$STUB/uj-started" \
   HERDR_STUB_START_MARKER="$STUB/uj-started" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=2000 \
+  BOSS_WORKERS_STANDSTILL_MS=2000 \
   run_boss run --project "$P_OC_UJ" --once --json)"
 check_eq "opencode unreadable jobs: pauses unavailable" "worker_settle_unavailable" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode unreadable jobs: diagnostic reason" "unreadable_jobs" "$(jq -r '.settle_diagnostic.reason // empty' "$P_OC_UJ/.boss/state.json")"
@@ -436,7 +436,7 @@ env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" BOSS_LOG_FILE="$TM
   OC_PAGED_MESSAGES_FILE="$STUB/live-messages.json" OC_PAGED_DETAIL_FILE="$STUB/live-detail.json" \
   OC_PAGED_PAGE_SIZE=1 OC_PAGED_QUERY_LOG="$STUB/live-query.log" \
   BOSS_OPENCODE_MESSAGES_MAX_PAGES=2 BOSS_OPENCODE_SETTLE_DIAGNOSTIC_INTERVAL_MS=200 \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=10000 \
+  BOSS_WORKERS_STANDSTILL_MS=10000 \
   OPENCODE_STUB_SESSION_ID=ses-live OPENCODE_STUB_ACTIVE_FILE="$STUB/live-active.json" \
   OPENCODE_STUB_SESSION_MARKER="$STUB/live-started" HERDR_STUB_START_MARKER="$STUB/live-started" \
   bash "$ROOT/runtime/bin/boss" run --project "$P_OC_LIVE" --once --json >"$STUB/live.out" 2>"$STUB/live.err" &
@@ -461,11 +461,12 @@ check_contains "opencode live diagnostic: status text delivered" "delivered=fals
 check_contains "opencode live diagnostic: status text history" "messages=2 pages=2 history_capped=true" "$live_status_text"
 check_contains "opencode live diagnostic: status text outcome" "outcome=succeeded" "$live_status_text"
 check_contains "opencode live diagnostic: status text elapsed" "elapsed_ms=" "$live_status_text"
-check_contains "opencode live diagnostic: journal live evidence" "OpenCode worker settle evidence: reason=unsettled" "$(cat "$P_OC_LIVE/.boss/journal.md")"
-check_contains "opencode live diagnostic: journal live counts" "messages=2 pages=2 history_capped=true" "$(cat "$P_OC_LIVE/.boss/journal.md")"
+check_not_contains "opencode live diagnostic: no journal line per update" "OpenCode worker settle evidence: reason=unsettled" "$(cat "$P_OC_LIVE/.boss/journal.md")"
+check_not_contains "opencode live diagnostic: journal has no live counts" "history_capped=true" "$(cat "$P_OC_LIVE/.boss/journal.md")"
+answer_standstill "$P_OC_LIVE" inspect "$live_pid" || true
 wait_bounded "$live_pid" 20 || true
 live_out="$(cat "$STUB/live.out")"
-check_eq "opencode live diagnostic: active session eventually times out" "worker_settle_timeout" "$(printf '%s' "$live_out" | jq -r '.outcome')"
+check_eq "opencode live diagnostic: active session eventually reaches a standstill" "standstill" "$(printf '%s' "$live_out" | jq -r '.outcome')"
 
 # 36. Complete prewritten change artifacts skip the exploration planner.
 new_stub_state skip-explore

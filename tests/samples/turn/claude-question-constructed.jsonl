@@ -1,0 +1,2 @@
+{"type": "user", "timestamp": "2026-12-23T22:46:40.000Z", "message": {"role": "user", "content": "plan the change"}}
+{"type": "assistant", "timestamp": "2026-12-23T22:46:41.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Before I write the design: should the cache be per project or global?"}], "stop_reason": "end_turn"}}

@@ -151,8 +151,7 @@ review_worker_turn() {
     worker_wait_sid="$(worker_opencode_session_id "$worker")"
   fi
   wait_worker_settle "$(printf '%s' "$worker" | jq -r '.agent')" "" "$kind" "$worker_wait_sid" "$prompt_start_ms" "$project" || wait_rc=$?
-  if [ "$wait_rc" -eq 2 ]; then return 2; fi
-  if [ "$wait_rc" -ne 0 ]; then return 3; fi
+  if [ "$wait_rc" -ne 0 ]; then return "$(worker_turn_rc_map "$wait_rc")"; fi
   session_id="$worker_session"
   session_source="herdr"
   if [ "$kind" = "opencode" ]; then
@@ -280,10 +279,8 @@ cmd_review() {
   fi
   local review_rc=0
   verdict="$(exec 8>&-; review_worker_turn "$project" "$change" "$runner" "" "$runner_name")" || review_rc=$?
-  if [ "$review_rc" -eq 2 ]; then
-    die_json "worker_settle_unavailable" "OpenCode review worker for $change could not be bound to a readable session timing record"
-  elif [ "$review_rc" -eq 3 ]; then
-    die_json "worker_settle_timeout" "review worker for $change did not settle"
+  if [ "$review_rc" -eq 2 ] || [ "$review_rc" -ge 3 ] && [ "$review_rc" -ne 4 ]; then
+    worker_turn_rc_die "$([ "$review_rc" -eq 3 ] && printf 1 || printf '%s' "$review_rc")" "review worker for $change"
   elif [ "$review_rc" -ne 0 ]; then
     exit 1
   fi

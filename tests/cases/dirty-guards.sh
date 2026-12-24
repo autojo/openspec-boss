@@ -316,4 +316,39 @@ check_eq "finish snapshot resume: operator not adopted" "0" "$(jq -r '(.active.o
 check_eq "finish snapshot resume: no apply commit merged" "0" "$(git -C "$P_FS" log master --oneline --grep='apply fs-one' | wc -l | tr -d ' ')"
 check_eq "finish snapshot resume: operator not on branch" "0" "$(git -C "$P_FS" cat-file -e boss/fs-one:op.txt 2>/dev/null && echo 1 || echo 0)"
 
+# Late files: files a worker writes after its turn was recorded as ended belong
+# to it when its session record names them and nothing else started; a path the
+# worker did not write still blocks as foreign.
+new_stub_state dirty-late
+P_LATE="$TMP/proj-dirty-late"
+make_project "$P_LATE"
+seed_change "$P_LATE" "late-one"
+git -C "$P_LATE" add openspec/changes/late-one && git -C "$P_LATE" commit -qm "seed late-one"
+seed_quota_active_state "$P_LATE" "late-one" apply
+mkdir -p "$STUB/claude-late" "$P_LATE/src"
+jq -c '.workers.apply = {kind: "claude", session_id: "ses-late", role: "apply"} | .worker_turn = {role: "apply", what: "apply"}' \
+  "$P_LATE/.boss/state.json" >"$P_LATE/.boss/s.tmp" && mv "$P_LATE/.boss/s.tmp" "$P_LATE/.boss/state.json"
+late_run() {
+  env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" BOSS_CLAUDE_PROJECTS_DIR="$STUB/claude-late" bash -c '
+    . "$1/runtime/bin/boss-lib.sh"; for m in chat request apply run; do . "$1/runtime/bin/boss-$m.sh"; done
+    shift; eval "$*"' _ "$ROOT" "$@"
+}
+late_run "state_begin_worker_turn $P_LATE"
+printf 'x\n' >"$P_LATE/src/early.py"
+late_run "state_finish_worker_turn $P_LATE"
+check_eq "late files: the turn's own file is owned" "src/early.py" "$(jq -r '.active.owned_paths | join(",")' "$P_LATE/.boss/state.json")"
+printf 'late\n' >"$P_LATE/src/late.py"
+printf 'foreign\n' >"$P_LATE/src/foreign.py"
+now_iso_z="$(python3 -c 'import datetime;print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"))')"
+jq -nc --arg t "$now_iso_z" --arg f "$P_LATE/src/late.py" '{type:"assistant",timestamp:$t,message:{role:"assistant",content:[{type:"tool_use",name:"Write",input:{file_path:$f,content:"late"}}],stop_reason:"tool_use"}}' >"$STUB/claude-late/ses-late.jsonl"
+late_run "late_files_adopt $P_LATE"
+check_contains "late files: named late file adopted" "src/late.py" "$(jq -r '.active.owned_paths | join(",")' "$P_LATE/.boss/state.json")"
+check_not_contains "late files: foreign file not adopted" "src/foreign.py" "$(jq -r '.active.owned_paths | join(",")' "$P_LATE/.boss/state.json")"
+guard="$(late_run "dirty_guard_result_json $P_LATE")"
+check_eq "late files: the foreign file still blocks" "src/foreign.py" "$(printf '%s' "$guard" | jq -r '.paths | join(",")')"
+check_contains "late files: adoption journalled" "late files of the late-one worker adopted" "$(cat "$P_LATE/.boss/journal.md")"
+# a new worker turn ends the adoption window
+late_run "state_begin_worker_turn $P_LATE"
+check_eq "late files: next worker closes the window" "null" "$(jq -r '.active.last_turn' "$P_LATE/.boss/state.json")"
+
 finish_case

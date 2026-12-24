@@ -40,6 +40,10 @@ def group_running(group):
         os.killpg(group, 0)
     except ProcessLookupError:
         return False
+    except PermissionError:
+        # macOS answers EPERM for a group that has just ended and only holds
+        # a process awaiting reaping. The process table decides below.
+        pass
     # A dead process awaiting reaping does not hold a lock or run code.
     rows = subprocess.check_output(["ps", "-axo", "pgid=,stat="], text=True)
     return any(
@@ -56,7 +60,8 @@ def settle_group(child):
             return True
         try:
             os.killpg(child.pid, sig)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            # Gone, or on macOS just ended (EPERM); group_running decides.
             pass
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:

@@ -1,0 +1,61 @@
+[
+ {
+  "id": "msg_2a51b3dde0014zNrLaMr4DX6Zs",
+  "time": {
+   "created": 1798066355678
+  },
+  "type": "idle",
+  "outcome": "succeeded"
+ },
+ {
+  "id": "msg_2a51b38c700110vLraXV56kEvW",
+  "time": {
+   "created": 1798066354378,
+   "firstToken": 1798066355320,
+   "streamed": 1798066355665,
+   "completed": 1798066355674
+  },
+  "type": "assistant",
+  "agent": "build",
+  "model": {
+   "id": "deepseek-flash",
+   "providerID": "deepseek",
+   "variant": "default"
+  },
+  "content": [
+   {
+    "type": "reasoning",
+    "text": "(reasoning omitted)",
+    "time": {
+     "created": 1798066355321,
+     "completed": 1798066355663
+    }
+   },
+   {
+    "type": "text",
+    "text": "What would you like to name the file?"
+   }
+  ],
+  "finish": "stop",
+  "rawFinish": "stop",
+  "cost": 0.0013707419999999999,
+  "tokens": {
+   "input": 8837,
+   "output": 10,
+   "reasoning": 57,
+   "cache": {
+    "read": 1664,
+    "write": 0
+   }
+  }
+ },
+ {
+  "id": "msg_2a51b3879001J5l44x5BMG75wt",
+  "time": {
+   "created": 1798066354319
+  },
+  "text": "Do not use tools. Ask me one short clarifying question about naming a file, nothing else.",
+  "files": [],
+  "type": "user"
+ }
+]

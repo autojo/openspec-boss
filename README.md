@@ -263,6 +263,64 @@ sends the stored fix directly to the apply worker without re-running the gate
 or re-reviewing the same commit. A fresh window that reaches its limit again
 pauses with a new request id.
 
+### Worker turns
+
+Every worker turn ends with exactly one outcome, decided by one classifier
+(`runtime/lib/boss_turn.py`) from the harness record (Claude transcript, Codex
+rollout, OpenCode session API), Herdr's state, the project files and the
+worker's processes: `finished`, `question`, `limit_reached`, `dialog_open`,
+`standstill` or `crashed`. Herdr's `idle` is not enough: when the record shows
+the turn still running it keeps waiting, and when no record is readable the
+outcome is derived from Herdr and project evidence and marked `derived`. The
+checks run in this order: crashed, dialog, limit, still running, question,
+finished. A usage limit is checked before `finished` because Claude ends the
+turn normally when it hits one.
+
+- `finished` starts the next phase. After a finished apply the test gate
+  starts directly. A test-fix turn that changed no code does not run the gate
+  again: the red result stays valid, the chat session gets a `no_effect`
+  message and the attempt counts against the budget.
+- `question`: a turn that ended without its expected result (plan: the change
+  artifacts, apply: all tasks ticked) and without `boss ask` hands its last
+  answer to the chat session as a worker question when it contains one.
+- `limit_reached`: the change waits like a quota pause until the reset time of
+  the limit message (or checks at the quota interval when it names none, shown
+  as unknown in status), then the same worker session continues. No gate runs.
+- `dialog_open`: a dialog that needs input stops the run within seconds with
+  the dialog text and a remedy; the runtime never answers it.
+- `crashed`: the pane or agent is gone, or the harness ended the turn with an
+  error; the last output is part of the message.
+- `standstill`: there is no fixed maximum for a turn. Progress is new session
+  activity, file changes in the project, growing test log or CPU time of the
+  worker's own child processes (a silent test run counts). After
+  `standstill_min` minutes without any of these the chat session gets a
+  `standstill` request with the evidence and the answers `wait`, `prompt`
+  (prompt the same session again) and `inspect` (stop the turn, stay paused).
+  The worker keeps running; progress before a decision closes the request.
+  A turn that still progresses after `long_turn_notice_min` minutes causes
+  one `long_turn` message; it is not stopped.
+
+Reads of worker, session and Herdr state are retried with growing intervals; a
+source that keeps failing for `read_failure_min` stops the run and is named
+(`worker_settle_unavailable`). Processes a worker leaves behind after its turn
+do not keep the turn open; when they block the next step longer than
+`leftover_job_grace_min`, those that descend from the worker's pane (or were
+recorded as its children during the turn) and run in the project are ended
+(TERM, then KILL) and recorded; others are only reported. While waiting, the
+journal records changes of phase, outcome or decision, not every poll; the
+current activity is in `boss status` (`turn_progress`).
+
+```toml
+[workers]            # minutes, defaults shown
+standstill_min = 20
+long_turn_notice_min = 120
+leftover_job_grace_min = 10
+read_failure_min = 5
+```
+
+`BOSS_AGENT_SETTLE_TIMEOUT_MS` is no longer read; `boss doctor` warns when it is
+set.
+
 ### Operator requests
 
 Every operator-actionable pause creates exactly one durable request in
@@ -272,7 +330,7 @@ request is shown in `.boss/journal.md`, `boss status` (text and JSON),
 `boss request [--project <path>] [--json]`, `boss run` output JSON and a
 readable stderr notice. Covered stop kinds are `tests_failed`,
 `review_findings`, `prompt_failed`, `worker_settle_unavailable`,
-`worker_settle_timeout`, `model_mismatch`, `dirty_workspace`, `snapshot_error`,
+`worker_settle_timeout`, `standstill`, `dialog_open`, `crashed`, `model_mismatch`, `dirty_workspace`, `snapshot_error`,
 `archive_failed`, `artifacts_missing`, `review_unverifiable`, `commit_failed`
 (a rejected commit, for example by a hook, with its output) and
 `worker_question`. Quota waits,
@@ -330,7 +388,9 @@ an idle marker occurred after delivery, the session is not active and no
 session-owned background job is still running. Herdr `idle` and raw busy/idle
 timestamps alone are not settlement signals for a real OpenCode runtime. If a
 background job outlives the execution, the turn stays open until the job clears
-and a later idle marker arrives. When readable history cannot prove delivery,
+and a later idle marker arrives (if it still blocks after
+`[workers] leftover_job_grace_min`, the processes that provably belong to the
+worker are ended, see "Worker turns"). When readable history cannot prove delivery,
 the terminal-session fallback may settle after two confirmations only when the
 session detail reports `outcome: succeeded`, `time.idle` at or after the prompt
 start with `idle >= busy`, the session is inactive and running jobs are zero.
@@ -338,9 +398,10 @@ The fallback records `delivered_by: "terminal-session"` and `fallback: true` in
 `settle_diagnostic` and the journal; busy sessions, running jobs, failed
 outcomes, pre-prompt idle markers and unreadable session, active, job or
 message evidence stay on the existing fail-closed paths (unreadable pauses with
-`worker_settle_unavailable`, timeout with `worker_settle_timeout`). While
+`worker_settle_unavailable` once the read has failed for `read_failure_min`;
+a turn without any progress ends as `standstill`). While
 waiting, a bounded live `settle_diagnostic` is persisted and exposed in status
-(text and JSON), the queue status tab and the journal with delivered flag,
+(text and JSON) and the queue status tab, without a journal line per update, with delivered flag,
 message count/pages (including `history_capped`), active state, running jobs,
 session idle/outcome and elapsed wait; the delivery path clears it on
 settlement and the fallback marks it settled. Stub environments without an
@@ -355,9 +416,9 @@ the state must stay terminal and quiet for `BOSS_CODEX_SETTLE_QUIET_MS`
 (default 15000 ms, polled with `BOSS_CODEX_SETTLE_POLL_MS`). If no session or
 project evidence is readable, the runtime keeps the existing Herdr fallback
 only while Herdr is terminal, without inventing evidence; a worker still
-reported as working waits or times out. Continued activity reaches the
-existing `BOSS_AGENT_SETTLE_TIMEOUT_MS` and pauses with
-`worker_settle_timeout`; the observed source, session readability, last
+reported as working keeps waiting; continued activity alone never ends
+the turn, and a worker that shows no progress for `standstill_min` is reported
+as `standstill`. The observed source, session readability, last
 activity, quiet duration and turn-complete flag are recorded in
 `settle_diagnostic` and the journal.
 
@@ -371,10 +432,9 @@ have quiet gaps longer than the quiet window. Non-Codex workers pause once
 genuinely quiet for `BOSS_CODEX_SETTLE_QUIET_MS`. Its initial deadline is
 `BOSS_ARTIFACT_GUARD_TIMEOUT_MS` (default 180000 ms, polled with
 `BOSS_ARTIFACT_GUARD_POLL_MS`); while activity or artifact writes continue the
-deadline slides forward by that window up to `BOSS_ARTIFACT_GUARD_MAX_TIMEOUT_MS`
-(default four times the initial timeout, 720000 ms), covering late-artifact
-spans of several minutes while staying bounded. A worker that remains active
-until the cap ends with the existing `worker_settle_timeout` outcome. The turn
+deadline slides forward by that window with every new session or file activity
+and has no cap. A worker that shows no new activity for that window ends the
+guard with the `standstill` outcome. The turn
 start comes from the
 newer of the settle diagnostic and the worker's recorded `started_ms`, so old
 diagnostics or unrelated old dirty files do not count as current activity.

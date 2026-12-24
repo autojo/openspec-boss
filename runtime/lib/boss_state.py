@@ -30,6 +30,8 @@ MESSAGE_KINDS = (
     "worker_question",
     "decision_needed",
     "standstill",
+    "long_turn",
+    "no_effect",
     "change_finished",
     "run_failed",
     "queue_empty",

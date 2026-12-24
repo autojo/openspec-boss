@@ -311,10 +311,8 @@ cmd_dispatch() {
   if [ "$no_wait" -ne 1 ]; then
     wait_worker_settle "$(printf '%s' "$worker" | jq -r '.agent')" "" "$kind" "$worker_wait_sid" "$prompt_start_ms" "$project" || wait_rc=$?
     state_finish_worker_turn "$project"
-    if [ "$wait_rc" -eq 2 ]; then
-      die_json "worker_settle_unavailable" "OpenCode worker for $change could not be bound to a readable session timing record; the turn may still be running"
-    elif [ "$wait_rc" -ne 0 ]; then
-      die_json "worker_settle_timeout" "worker for $change did not settle; the turn may still be running"
+    if [ "$wait_rc" -ne 0 ]; then
+      worker_turn_rc_die "$wait_rc" "worker for $change"
     fi
     local worker_pane session_id
     worker_pane="$(printf '%s' "$worker" | jq -r '.pane_id')"
@@ -387,8 +385,7 @@ run_exploration() {
   fi
   wait_worker_settle "$(printf '%s' "$worker" | jq -r '.agent')" "" "$kind" "$worker_wait_sid" "$prompt_start_ms" "$project" || wait_rc=$?
   state_finish_worker_turn "$project"
-  if [ "$wait_rc" -eq 2 ]; then return 2; fi
-  if [ "$wait_rc" -ne 0 ]; then return 3; fi
+  if [ "$wait_rc" -ne 0 ]; then return "$(worker_turn_rc_map "$wait_rc")"; fi
   session_id="$worker_session"
   session_source="herdr"
   if [ "$kind" = "opencode" ]; then
@@ -438,8 +435,7 @@ run_apply_prompt() {
   fi
   wait_worker_settle "$(printf '%s' "$worker" | jq -r '.agent')" "" "$kind" "$worker_wait_sid" "$prompt_start_ms" "$project" || wait_rc=$?
   state_finish_worker_turn "$project"
-  if [ "$wait_rc" -eq 2 ]; then return 2; fi
-  if [ "$wait_rc" -ne 0 ]; then return 3; fi
+  if [ "$wait_rc" -ne 0 ]; then return "$(worker_turn_rc_map "$wait_rc")"; fi
   session_id="$worker_session"
   session_source="herdr"
   if [ "$kind" = "opencode" ]; then

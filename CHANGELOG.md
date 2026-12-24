@@ -1,5 +1,21 @@
 ## Unreleased
 
+- Worker turns end with one named outcome (`finished`, `question`,
+  `limit_reached`, `dialog_open`, `standstill`, `crashed`), decided by one
+  classifier from the harness record, Herdr and project evidence. There is no
+  fixed turn limit any more: a turn runs while it progresses and is reported
+  after `[workers] standstill_min` (default 20) minutes without progress.
+  `BOSS_AGENT_SETTLE_TIMEOUT_MS` is ignored and `boss doctor` warns about it.
+  The stop `worker_settle_timeout` of a running turn is now `standstill`.
+- The artifact guard has no cap any more; it ends with `standstill` only after
+  a window without new activity. Files a worker writes late are adopted as its
+  own when its session record names them. A usage limit of Claude Code is read
+  from the structured fields of its record.
+- Leftover worker processes are ended when they block the next step, single
+  failed reads are retried, the journal records no line per poll, a fix turn
+  without a code change does not run the gate again, and the test controller
+  survives macOS answering EPERM for a process group that just ended.
+
 - The chat session is the boss. `boss start` binds the calling Herdr session
   and starts the supervisor, `boss attach` binds a new session. If the bound
   session is closed, the current step finishes and nothing new starts until

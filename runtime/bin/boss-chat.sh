@@ -176,7 +176,8 @@ chat_request_message() {
     data="$(jq -c '{questions: .context.questions}' <<<"$req")"
   else
     key="request:$id"
-    text="$(jq -r '"The loop stopped at phase \(.phase // "-") (\(.kind)) \(.reason)" +
+    text="$(jq -r '(if .kind == "standstill" then "The worker in phase \(.phase // "-") stands still, but was not stopped (standstill)"
+      else "The loop stopped at phase \(.phase // "-") (\(.kind))" end) + " \(.reason)" +
       (if .context.cause.remedy then "\nRemedy: \(.context.cause.remedy)" else "" end) +
       (if (.context.cause.harness_error // null) != null then "\nHarness error: \(.context.cause.harness_error | tojson)" else "" end) +
       (if (.context.cause.worker_output // "") != "" then "\nLast worker output:\n\(.context.cause.worker_output)" else "" end) +

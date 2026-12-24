@@ -1,0 +1,3 @@
+{"type": "user", "timestamp": "2026-12-23T22:46:40.000Z", "message": {"role": "user", "content": "go"}}
+{"type": "assistant", "timestamp": "2026-12-23T22:46:40.000Z", "message": {"role": "assistant", "model": "claude-opus", "content": [{"type": "thinking", "thinking": "..."}], "stop_reason": "end_turn"}}
+{"type": "assistant", "timestamp": "2026-12-23T22:46:40.000Z", "message": {"role": "assistant", "model": "claude-opus", "content": [{"type": "text", "text": "Done. Which name do you want?"}], "stop_reason": "end_turn"}}

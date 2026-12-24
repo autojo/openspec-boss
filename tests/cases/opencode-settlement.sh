@@ -93,7 +93,7 @@ out="$(HERDR_PROMPT_HOOK="$STUB/steer-hook.sh" \
   OPENCODE_STUB_SESSION_ID=ses-steer OPENCODE_STUB_SESSION_MARKER="$STUB/steer-started" \
   HERDR_STUB_START_MARKER="$STUB/steer-started" \
   OPENCODE_STUB_API_SCRIPT="$STUB/oc-api-steered.sh" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=10000 \
+  BOSS_WORKERS_STANDSTILL_MS=10000 \
   run_boss run --project "$P_OC_STEER" --once --json)"
 check_eq "opencode turn steered: settles on post-delivery idle" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode turn steered: test gate ran" "true" "$(grep -q 'test gate for oc-steer' "$P_OC_STEER/.boss/journal.md" && echo true || echo false)"
@@ -118,9 +118,9 @@ out="$(HERDR_PROMPT_HOOK="$STUB/stale-hook.sh" \
   OPENCODE_STUB_SESSION_ID=ses-stale OPENCODE_STUB_SESSION_MARKER="$STUB/stale-started" \
   HERDR_STUB_START_MARKER="$STUB/stale-started" \
   OPENCODE_STUB_API_SCRIPT="$IDLE_API" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=3500 \
-  run_boss run --project "$P_OC_STALE" --once --json)"
-check_eq "opencode turn stale idle: times out" "worker_settle_timeout" "$(printf '%s' "$out" | jq -r '.outcome')"
+  BOSS_WORKERS_STANDSTILL_MS=3500 \
+  run_boss_decide "$P_OC_STALE" inspect run --project "$P_OC_STALE" --once --json)"
+check_eq "opencode turn stale idle: standstill" "standstill" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode turn stale idle: no test result" "null" "$(jq -r '.last_test // "null"' "$P_OC_STALE/.boss/state.json")"
 check_eq "opencode turn stale idle: no test gate journal" "0" "$(grep -c 'test gate for oc-stale' "$P_OC_STALE/.boss/journal.md" || true)"
 
@@ -160,7 +160,7 @@ out="$(HERDR_PROMPT_HOOK="$STUB/job-hook.sh" \
   OPENCODE_STUB_SESSION_ID=ses-job OPENCODE_STUB_SESSION_MARKER="$STUB/job-started" \
   HERDR_STUB_START_MARKER="$STUB/job-started" \
   OPENCODE_STUB_API_SCRIPT="$IDLE_API" \
-  BOSS_AGENT_SETTLE_TIMEOUT_MS=60000 \
+  BOSS_WORKERS_STANDSTILL_MS=60000 \
   run_boss run --project "$P_OC_JOB" --once --json)"
 check_eq "opencode job outlives: waits then finishes" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "opencode job outlives: gate saw cleared job" "present" "$([ -f "$STUB/jobs-cleared" ] && echo present || echo absent)"
@@ -196,11 +196,16 @@ oc_race_out="$(env PATH="$BIN:$PATH" HOME="$HOMEDIR" bash -c '
     printf "%s\n" "$n" >"$job_file"
     if [ "$n" -eq 1 ]; then printf "1\n"; else printf "0\n"; fi
   }
-  opencode_session_turn_evidence_json() {
+  opencode_session_messages_collect_json() { printf "%s\n" "{\"messages\":[],\"message_count\":2,\"pages_read\":1,\"history_capped\":false}"; }
+  opencode_evidence_from_collected() {
     printf "%s\n" "{\"delivered\":true,\"delivered_at\":900,\"delivered_id\":\"u1\",\"idle_at\":100035,\"idle_id\":\"i2\",\"idle_outcome\":\"succeeded\"}"
   }
+  turn_herdr_probe() { T_STATE=idle; T_GONE=0; }
+  sleep_ms() { :; }
+  turn_files_signal() { :; }
+  turn_pane_roots() { :; }
   rc=0
-  wait_opencode_settle ses-race 2000 900 nonce || rc=$?
+  wait_worker_settle agent-race "" opencode ses-race 900 "" || rc=$?
   printf "%s\n" "$rc"
 ' _ "$ROOT" "$STUB/race-now" "$STUB/race-job")"
 check_eq "opencode settle race: idle marker after poll start accepted" "0" "$oc_race_out"

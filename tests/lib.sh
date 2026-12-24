@@ -14,6 +14,8 @@ unset BOSS_CONFIG BOSS_PROFILE BOSS_SUITE_LOCK BOSS_SUPERVISED BOSS_QUEUE_RUN_ID
 unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID
 # Keep unrelated Codex settlement fixtures fast; specific tests override this.
 export BOSS_CODEX_SETTLE_QUIET_MS=300
+# A read that keeps failing is a stop after read_failure_min; keep fixtures fast.
+export BOSS_WORKERS_READ_FAILURE_MS=1500
 
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -360,7 +362,11 @@ case "${1:-} ${2:-}" in
       *"test gate for change"*)
         printf 'test-fix\n' >>"$log_file"
         if [ "${HERDR_NEVER_FIX:-0}" != "1" ]; then
-          touch "$PWD/fixed"
+          printf 'fixed\n' >>"$PWD/fixed"
+        else
+          # A fix attempt that edits code without making the gate pass (a turn
+          # that changes nothing does not run the gate again).
+          [ "${HERDR_FIX_NOTHING:-0}" = "1" ] || printf 'attempt\n' >>"$PWD/fix-attempts.log"
         fi
         ;;
       *"reported findings"*)
@@ -729,6 +735,35 @@ run_boss() {
   env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" \
     BOSS_LOG_FILE="$TMP/boss.log" HERDR_ENV=1 \
     bash "$ROOT/runtime/bin/boss" "$@"
+}
+# answer_standstill <project> <choice> <pid> -- wait until a running boss
+# (pid) raises a standstill request and answer it. A worker standstill does not
+# end the run: the chat session decides (wait, prompt or inspect).
+answer_standstill() {
+  local project="$1" choice="$2" pid="$3" i=0 id answered=1 last=""
+  while [ "$i" -lt 900 ] && kill -0 "$pid" 2>/dev/null; do
+    id="$(jq -r 'select(.pending_request.kind? == "standstill" and .pending_request.answer == null) | .pending_request.id' "$project/.boss/state.json" 2>/dev/null || true)"
+    if [ -n "$id" ] && [ "$id" != "$last" ]; then
+      run_boss answer "$id" "$choice" --project "$project" >/dev/null 2>&1 && answered=0
+      last="$id"
+    fi
+    i=$((i + 1))
+    sleep 0.1 2>/dev/null || sleep 1
+  done
+  return "$answered"
+}
+# run_boss_decide <project> <choice> <boss args...> -- run boss in the
+# background, answer its standstill request with <choice> and print the output.
+run_boss_decide() {
+  local project="$1" choice="$2" out pid
+  shift 2
+  out="$(mktemp "$TMP/decide.XXXXXX")"
+  run_boss "$@" >"$out" 2>/dev/null &
+  pid=$!
+  answer_standstill "$project" "$choice" "$pid" || true
+  wait_bounded "$pid" 40 >/dev/null || true
+  cat "$out"
+  rm -f "$out"
 }
 run_boss_fail() {
   env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" \

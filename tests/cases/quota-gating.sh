@@ -331,4 +331,54 @@ sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_QNS/boss.toml"
 quota_boss "$QSTUB/no-codex-ns" "$QSTUB/no-claude-ns" "" plan start scope-n --project "$P_QNS" >/dev/null
 check_eq "quota manual preserve: no state file invented" "absent" "$([ -e "$P_QNS/.boss/state.json" ] && echo present || echo absent)"
 
+# 2.5 A Claude worker hits its usage limit in the middle of the apply turn (a
+# structured limit record, as in project A): the change waits until the reset
+# time, no gate runs and no fix attempt is counted, and the same session is
+# then told to continue.
+new_stub_state quota-limit-turn
+P_QLT="$TMP/proj-quota-limit-turn"
+make_project "$P_QLT" $'[quota]\npoll_s = 1' $'[roles]\nplan = "opencode"\napply = "claude"'
+cat >"$STUB/qlt-gate.sh" <<GATEEOF
+#!/usr/bin/env bash
+n=0; [ -f "$STUB/qlt-gates" ] && n="\$(cat "$STUB/qlt-gates")"
+printf '%s' "\$((n + 1))" >"$STUB/qlt-gates"
+[ -f "$STUB/qlt-applied-twice" ] || { echo "1 passed, 1 failed"; exit 1; }
+echo "2 passed, 0 failed"
+GATEEOF
+chmod +x "$STUB/qlt-gate.sh"
+sed -i "s|^command = .*|command = \"$STUB/qlt-gate.sh\"|" "$P_QLT/boss.toml"
+seed_change "$P_QLT" "q-limit"
+git -C "$P_QLT" add openspec/changes/q-limit && git -C "$P_QLT" commit -qm "seed q-limit"
+seed_quota_active_state "$P_QLT" "q-limit" apply
+QLT_DIR="$STUB/qlt-claude"; mkdir -p "$QLT_DIR"
+cat >"$STUB/qlt-hook.sh" <<HOOKEOF
+#!/usr/bin/env bash
+case "\${1:-}" in *"OpenSpec apply workflow"*) ;; *) exit 0 ;; esac
+n=0; [ -f "$STUB/qlt-prompts" ] && n="\$(cat "$STUB/qlt-prompts")"
+n=\$((n + 1)); printf '%s' "\$n" >"$STUB/qlt-prompts"
+at="\$(python3 -c 'import datetime;print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]+"Z")')"
+if [ "\$n" -eq 1 ]; then
+  reset=\$((\$(date +%s) + 3))
+  jq -nc --arg t "\$at" --argjson r "\$reset" '{type:"assistant",timestamp:\$t,apiError:"usage_limit_reached",error:"rate_limit",apiErrorStatus:429,isApiErrorMessage:true,quotaLimits:{resetsAt:\$r},message:{role:"assistant",model:"<synthetic>",stop_reason:"stop_sequence",content:[{type:"text",text:"You have reached your limit"}]}}' >>"$QLT_DIR/ses-qlt.jsonl"
+else
+  : >"$STUB/qlt-applied-twice"
+  jq -nc --arg t "\$at" '{type:"assistant",timestamp:\$t,message:{role:"assistant",model:"claude-opus-5-5",stop_reason:"end_turn",content:[{type:"text",text:"All tasks are done."}]}}' >>"$QLT_DIR/ses-qlt.jsonl"
+fi
+exit 0
+HOOKEOF
+chmod +x "$STUB/qlt-hook.sh"
+QLT_CLAUDE="$STUB/qlt-quota.json"
+write_claude_quota_file "$QLT_CLAUDE" 10 10 "$(( $(date +%s) + 3600 ))" "$(( $(date +%s) + 7200 ))" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+out="$(HERDR_PROMPT_HOOK="$STUB/qlt-hook.sh" HERDR_STUB_SESSION_ID=ses-qlt BOSS_CLAUDE_PROJECTS_DIR="$QLT_DIR" \
+  quota_boss "$STUB/no-codex-qlt" "$QLT_CLAUDE" "" run --project "$P_QLT" --once --json)"
+qlt_journal="$(cat "$P_QLT/.boss/journal.md")"
+check_eq "limit in a turn: the change finished after the wait" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
+check_contains "limit in a turn: quota pause with the reset time" "quota pause waiting_quota (post_turn)" "$qlt_journal"
+check_eq "limit in a turn: worker outcome recorded" "1" "$(grep -c 'worker turn outcome: limit_reached' "$P_QLT/.boss/journal.md" || true)"
+check_eq "limit in a turn: no gate ran before the continue" "1" "$(cat "$STUB/qlt-gates")"
+check_eq "limit in a turn: the same session got both prompts" "2" "$(cat "$STUB/qlt-prompts")"
+check_eq "limit in a turn: no second worker tab" "1" "$(grep -c '^tab create ' "$HERDR_STUB_LOG" || true)"
+check_not_contains "limit in a turn: no failed attempt counted" "returning" "$qlt_journal"
+check_eq "limit in a turn: fix counter untouched" "0" "$(jq -r '.apply_fix_rounds // 0' "$P_QLT/.boss/state.json")"
+
 finish_case

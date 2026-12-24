@@ -24,18 +24,15 @@ BOSS_AGENT_TUI_TIMEOUT_MS="${BOSS_AGENT_TUI_TIMEOUT_MS:-60000}"
 BOSS_AGENT_PROMPT_TIMEOUT_MS="${BOSS_AGENT_PROMPT_TIMEOUT_MS:-90000}"
 BOSS_AGENT_PROMPT_GRACE_MS="${BOSS_AGENT_PROMPT_GRACE_MS:-10000}"
 BOSS_AGENT_PROMPT_RETRY_S="${BOSS_AGENT_PROMPT_RETRY_S:-2}"
-BOSS_AGENT_SETTLE_TIMEOUT_MS="${BOSS_AGENT_SETTLE_TIMEOUT_MS:-7200000}"
 BOSS_RUNNER_READY_TIMEOUT_MS="${BOSS_RUNNER_READY_TIMEOUT_MS:-90000}"
 BOSS_SUITE_LOCK_TIMEOUT_S="${BOSS_SUITE_LOCK_TIMEOUT_S:-3600}"
 BOSS_TEST_TIMEOUT_S="${BOSS_TEST_TIMEOUT_S:-}"
 BOSS_MAX_APPLY_FIX_ROUNDS="${BOSS_MAX_APPLY_FIX_ROUNDS:-}"
 BOSS_MAX_REVIEW_ROUNDS="${BOSS_MAX_REVIEW_ROUNDS:-}"
 BOSS_OPENCODE_SESSION_WAIT_MS="${BOSS_OPENCODE_SESSION_WAIT_MS:-3000}"
-BOSS_OPENCODE_PREPROMPT_TIMEOUT_MS="${BOSS_OPENCODE_PREPROMPT_TIMEOUT_MS:-300000}"
 BOSS_CODEX_SETTLE_QUIET_MS="${BOSS_CODEX_SETTLE_QUIET_MS:-15000}"
 BOSS_CODEX_SETTLE_POLL_MS="${BOSS_CODEX_SETTLE_POLL_MS:-500}"
 BOSS_ARTIFACT_GUARD_TIMEOUT_MS="${BOSS_ARTIFACT_GUARD_TIMEOUT_MS:-180000}"
-BOSS_ARTIFACT_GUARD_MAX_TIMEOUT_MS="${BOSS_ARTIFACT_GUARD_MAX_TIMEOUT_MS:-}"
 BOSS_ARTIFACT_GUARD_POLL_MS="${BOSS_ARTIFACT_GUARD_POLL_MS:-500}"
 BOSS_LAST_PROMPT_NONCE=""
 BOSS_LAST_PROMPT_SENT_MS=""
@@ -237,6 +234,7 @@ boss_state_py() { boss_py_file boss_state.py; }
 boss_model_py() { boss_py_file boss_model.py; }
 boss_quota_py() { boss_py_file boss_quota.py; }
 boss_process_py() { boss_py_file boss_process.py; }
+boss_turn_py() { boss_py_file boss_turn.py; }
 
 # --- project and configuration ------------------------------------------
 
@@ -357,6 +355,12 @@ if isinstance(data, dict):
     chat = data.setdefault("chat", {})
     if isinstance(chat, dict):
         chat.setdefault("heartbeat_s", 600)
+    workers = data.setdefault("workers", {})
+    if isinstance(workers, dict):
+        workers.setdefault("standstill_min", 20)
+        workers.setdefault("long_turn_notice_min", 120)
+        workers.setdefault("leftover_job_grace_min", 10)
+        workers.setdefault("read_failure_min", 5)
     # Keys of the removed boss agent are ignored; boss doctor names them.
     data.pop("agent", None)
     if isinstance(data.get("roles"), dict):
@@ -402,7 +406,7 @@ validate_config_json() {
         bad("invalid_project_config"; "boss.toml must be a TOML table")
       else empty end )
     , ( $c | keys[] as $k
-      | select($k | IN("roles", "runners", "models", "tests", "review", "quota", "limits", "unattended", "questions", "chat") | not)
+      | select($k | IN("roles", "runners", "models", "tests", "review", "quota", "limits", "unattended", "questions", "chat", "workers") | not)
       | if ($k | IN("projects", "profiles", "agents", "missions", "default",
                     "model_providers", "lessons", "journal")) then
           bad("legacy_config"; "old global setting \($k) is not accepted in project boss.toml; use project-local roles, runners, models and tests")
@@ -563,6 +567,17 @@ validate_config_json() {
                bad("invalid_chat_config"; "chat.notify_command must be a non-empty command string")
              else empty end)
         end )
+    , ( if ($c.workers | type) != "object" then
+          bad("invalid_workers_config"; "workers must be a table")
+        else
+          ($c.workers | to_entries[]
+           | .key as $k | .value as $v
+           | if ($k | IN("standstill_min", "long_turn_notice_min", "leftover_job_grace_min", "read_failure_min") | not) then
+               bad("invalid_workers_config"; "unknown workers setting \($k); use standstill_min, long_turn_notice_min, leftover_job_grace_min or read_failure_min")
+             elif (($v | type) != "number" or $v < 1 or ($v | floor) != $v) then
+               bad("invalid_workers_config"; "workers.\($k) must be a positive integer number of minutes")
+             else empty end)
+        end )
     , ( if ($c.unattended | type) != "object" then
           bad("invalid_unattended_config"; "unattended must be a table")
         else
@@ -701,6 +716,34 @@ config_chat_json() {
   local cfg="${2:-}"
   [ -n "$cfg" ] || cfg="$(config_json "$1")" || return 1
   jq -c '.chat | {heartbeat_s, notify_command: (.notify_command // null)}' <<<"$cfg"
+}
+
+# config_workers_json <project> [<config-json>] -- the [workers] table with
+# defaults applied.
+config_workers_json() {
+  local cfg="${2:-}"
+  [ -n "$cfg" ] || cfg="$(config_json "$1")" || return 1
+  jq -c '.workers' <<<"$cfg"
+}
+
+# worker_minutes_ms <project> <key> -- a [workers] value in milliseconds. The
+# BOSS_WORKERS_<KEY>_MS override exists for tests only.
+worker_minutes_ms() {
+  local project="$1" key="$2" var val
+  var="BOSS_WORKERS_$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')_MS"
+  val="${!var:-}"
+  case "$val" in ''|*[!0-9]*) val="" ;; esac
+  if [ -z "$val" ]; then
+    val="$(config_workers_json "$project" 2>/dev/null | jq -r --arg k "${key}_min" '(.[$k] // 0) * 60000' 2>/dev/null || true)"
+    case "$val" in ''|*[!0-9]*|0) val="" ;; esac
+  fi
+  if [ -z "$val" ]; then
+    case "$key" in
+      standstill) val=1200000 ;; long_turn_notice) val=7200000 ;;
+      leftover_job_grace) val=600000 ;; read_failure) val=300000 ;; *) val=1200000 ;;
+    esac
+  fi
+  printf '%s\n' "$val"
 }
 
 # config_limits_json [<project>] [<config-json>] -- resolved loop limits with
@@ -2167,6 +2210,13 @@ opencode_session_turn_evidence_json() {
   local sid="$1" prompt_start="${2:-0}" nonce="${3:-}" collected
   case "$prompt_start" in ''|*[!0-9]*) prompt_start=0 ;; esac
   collected="$(opencode_session_messages_collect_json "$sid" "$prompt_start" "$nonce")" || return 1
+  opencode_evidence_from_collected "$collected" "$prompt_start" "$nonce"
+}
+
+# opencode_evidence_from_collected <collected-json> <prompt-start-ms> [nonce]
+opencode_evidence_from_collected() {
+  local collected="$1" prompt_start="${2:-0}" nonce="${3:-}"
+  case "$prompt_start" in ''|*[!0-9]*) prompt_start=0 ;; esac
   printf '%s' "$collected" | jq -ce --argjson start "$prompt_start" --arg nonce "$nonce" '
     def ms: ((.time.created // .time.updated // .created // 0) | tonumber? // 0);
     def txt: (((.text // "") | tostring) + " " + ([.content[]? | select(type == "object" and .type == "text") | (.text // "")] | join(" ")));
@@ -2193,6 +2243,7 @@ opencode_session_turn_evidence_json() {
       end)
     + {message_count: $count, pages_read: $pages, history_capped: $capped}' 2>/dev/null
 }
+
 
 opencode_settle_diagnostic_make() {
   local reason="$1" sid="$2" active="${3:-}" jobs="${4:-}" delivered="${5:-}" delivered_at="${6:-}" idle_at="${7:-}" busy="${8:-}" idle="${9:-}" detail="${10:-}"
@@ -2282,8 +2333,8 @@ opencode_settle_finish_success() {
 # OpenCode session is idle and owns no running background job before a new
 # Boss prompt is delivered. Returns 0 idle, 1 timeout, 2 unreadable evidence.
 wait_opencode_idle_boundary() {
-  local sid="$1" timeout="${2:-$BOSS_OPENCODE_PREPROMPT_TIMEOUT_MS}"
-  local deadline first_deadline detail busy=null idle=null active_rc=2 job_count=null seen=0 diag
+  local sid="$1" timeout="${2:-$(worker_minutes_ms "${3:-}" leftover_job_grace)}" cwd="${3:-}" target="${4:-}"
+  local deadline first_deadline detail busy=null idle=null active_rc=2 job_count=null seen=0 diag cleared=0
   case "$timeout" in ''|*[!0-9]*) timeout=300000 ;; esac
   deadline=$(( $(now_ms) + timeout ))
   first_deadline=$(( $(now_ms) + 2000 ))
@@ -2315,6 +2366,15 @@ wait_opencode_idle_boundary() {
       diag="$(opencode_settle_diagnostic_make "session_unreadable" "$sid")"
       BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$diag"
       return 2
+    fi
+    if [ "$(now_ms)" -ge "$deadline" ] && [ "$cleared" -eq 0 ] && [ -n "$cwd" ] && [ -n "$target" ] &&
+       [ "${job_count:-null}" != "null" ] && [ "${job_count:-0}" -gt 0 ] 2>/dev/null; then
+      # A finished worker left a job behind that blocks the next prompt: end
+      # what provably belongs to it, then give the session a moment.
+      cleared=1
+      if worker_leftovers_clear "$cwd" "$target" "blocks the next prompt"; then
+        deadline=$(( $(now_ms) + 15000 ))
+      fi
     fi
     if [ "$(now_ms)" -ge "$deadline" ]; then
       if [ "$seen" -eq 0 ]; then
@@ -2369,148 +2429,6 @@ opencode_session_advanced_since() {
           )
         end
       )) ' >/dev/null 2>&1
-}
-
-# wait_opencode_settle <session-id> [<timeout-ms>] [<prompt-start-ms>] [nonce] [<project>]
-# -- wait for a delivered prompt to reach a post-delivery idle boundary with
-# no active execution and no running session-owned background job. When the
-# prompt cannot be proven from readable history, a terminal succeeded/idle
-# session that is inactive with zero jobs may settle via two confirmed polls.
-# Returns 0 settled, 1 timeout, 2 unreadable/unbound evidence.
-wait_opencode_settle() {
-  local sid="$1" timeout="${2:-$BOSS_AGENT_SETTLE_TIMEOUT_MS}" prompt_start="${3:-}" nonce="${4:-${BOSS_LAST_PROMPT_NONCE:-}}" cwd="${5:-}"
-  local deadline start_ms first_deadline detail busy idle outcome seen=0 now
-  local active_rc job_count job_floor=0 evidence delivered delivered_at delivered_id idle_at idle_id idle_outcome
-  local evidence_delivered_by message_count pages_read history_capped elapsed_ms
-  local delivered_ready fallback_ready sig confirmed_sig="" diag path reason
-  local persist_interval="${BOSS_OPENCODE_SETTLE_DIAGNOSTIC_INTERVAL_MS:-5000}" last_persist_ms=0 last_persist_sig="" ev_sig journal_line
-  local delivered_by fallback_flag active_flag now_start
-  case "$persist_interval" in ''|*[!0-9]*|0) persist_interval=5000 ;; esac
-  BOSS_OPENCODE_SETTLE_PATH=""
-  case "$prompt_start" in
-    ''|*[!0-9]*) start_ms=$(( $(now_ms) - 5000 )) ;;
-    *) start_ms="$prompt_start" ;;
-  esac
-  now_start="$(now_ms)"
-  deadline=$(( now_start + timeout ))
-  first_deadline=$(( $(now_ms) + 2000 ))
-  while :; do
-    now="$(now_ms)"
-    [ "$now" -lt "$deadline" ] || break
-    elapsed_ms=$(( now - now_start ))
-    [ "$elapsed_ms" -ge 0 ] || elapsed_ms=0
-    detail="$(opencode_session_detail_json "$sid")"
-    if printf '%s' "$detail" | jq -e --arg sid "$sid" '.id == $sid' >/dev/null 2>&1; then
-      seen=1
-      busy="$(printf '%s' "$detail" | jq -r '.time.busy // 0' 2>/dev/null || printf 0)"
-      idle="$(printf '%s' "$detail" | jq -r '.time.idle // 0' 2>/dev/null || printf 0)"
-      outcome="$(printf '%s' "$detail" | jq -r '.outcome // empty' 2>/dev/null || true)"
-      case "$busy" in ''|*[!0-9]*) busy=0 ;; esac
-      case "$idle" in ''|*[!0-9]*) idle=0 ;; esac
-      opencode_session_is_active "$sid"; active_rc=$?
-      active_flag="$([ "$active_rc" -eq 0 ] && printf true || printf false)"
-      if [ "$active_rc" -eq 2 ]; then
-        BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$(opencode_settle_diagnostic_make "unreadable_active" "$sid" "null" "null" "null" "null" "null" "$busy" "$idle" "" "" "" "$outcome" "" "" "" "$elapsed_ms" "false" "$start_ms" "")"
-        return 2
-      fi
-      if ! job_count="$(opencode_session_running_job_count "$sid")"; then
-        BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$(opencode_settle_diagnostic_make "unreadable_jobs" "$sid" "$active_flag" "null" "null" "null" "null" "$busy" "$idle" "" "" "" "$outcome" "" "" "" "$elapsed_ms" "false" "$start_ms" "")"
-        return 2
-      fi
-      if ! evidence="$(opencode_session_turn_evidence_json "$sid" "$start_ms" "$nonce")"; then
-        BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$(opencode_settle_diagnostic_make "unreadable_messages" "$sid" "$active_flag" "$job_count" "null" "null" "null" "$busy" "$idle" "" "" "" "$outcome" "" "" "" "$elapsed_ms" "false" "$start_ms" "")"
-        return 2
-      fi
-      delivered="$(printf '%s' "$evidence" | jq -r 'if .delivered == true then "true" else "false" end' 2>/dev/null || printf false)"
-      delivered_at="$(printf '%s' "$evidence" | jq -r '.delivered_at // empty' 2>/dev/null || true)"
-      delivered_id="$(printf '%s' "$evidence" | jq -r '.delivered_id // empty' 2>/dev/null || true)"
-      evidence_delivered_by="$(printf '%s' "$evidence" | jq -r '.delivered_by // empty' 2>/dev/null || true)"
-      idle_at="$(printf '%s' "$evidence" | jq -r '.idle_at // empty' 2>/dev/null || true)"
-      idle_id="$(printf '%s' "$evidence" | jq -r '.idle_id // empty' 2>/dev/null || true)"
-      idle_outcome="$(printf '%s' "$evidence" | jq -r '.idle_outcome // empty' 2>/dev/null || true)"
-      message_count="$(printf '%s' "$evidence" | jq -r '.message_count // empty' 2>/dev/null || true)"
-      pages_read="$(printf '%s' "$evidence" | jq -r '.pages_read // empty' 2>/dev/null || true)"
-      history_capped="$(printf '%s' "$evidence" | jq -r 'if has("history_capped") then (.history_capped | tostring) else empty end' 2>/dev/null || true)"
-      if [ "$job_count" -gt 0 ]; then
-        job_floor="$now"
-      fi
-      delivered_ready=0
-      fallback_ready=0
-      if [ "$active_rc" -eq 1 ] && [ "$job_count" -eq 0 ]; then
-        if [ "$delivered" = "true" ] && [ -n "$idle_at" ] && [ "$idle" -ge "$busy" ] &&
-           { [ "$job_floor" -eq 0 ] || [ "$idle_at" -ge "$job_floor" ]; }; then
-          delivered_ready=1
-        elif [ "$delivered" != "true" ] && [ "$outcome" = "succeeded" ] &&
-             [ "$idle" -gt 0 ] && [ "$idle" -ge "$start_ms" ] && [ "$idle" -ge "$busy" ]; then
-          fallback_ready=1
-        fi
-      fi
-      if [ "$delivered_ready" -eq 1 ]; then
-        sig="${delivered_id:-$delivered_at}:${idle_id:-$idle_at}:${idle_outcome}"
-        delivered_by="${evidence_delivered_by:-prompt}"
-        fallback_flag="false"
-        reason="delivered"
-      elif [ "$fallback_ready" -eq 1 ]; then
-        sig="terminal-session:${outcome}:${busy}:${idle}:${idle_at}:${idle_outcome}"
-        delivered_by="terminal-session"
-        fallback_flag="true"
-        reason="settled_fallback"
-      else
-        sig=""
-      fi
-      if [ -n "$sig" ] && [ "$sig" = "$confirmed_sig" ]; then
-        if [ "$delivered_ready" -eq 1 ]; then
-          path="delivered"
-        else
-          path="terminal-session"
-        fi
-        diag="$(opencode_settle_diagnostic_make "$reason" "$sid" "$active_flag" "$job_count" "$delivered" "$delivered_at" "$idle_at" "$busy" "$idle" "" "$delivered_by" "$idle_outcome" "$outcome" "$message_count" "$pages_read" "$history_capped" "$elapsed_ms" "$fallback_flag" "$start_ms" "true")"
-        BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$diag"
-        BOSS_OPENCODE_SETTLE_PATH="$path"
-        return 0
-      fi
-      confirmed_sig="$sig"
-      if [ "$fallback_ready" -eq 1 ]; then
-        delivered_by="terminal-session"
-        fallback_flag="true"
-      elif [ "$delivered" = "true" ]; then
-        delivered_by="${evidence_delivered_by:-prompt}"
-        fallback_flag="false"
-      else
-        delivered_by=""
-        fallback_flag="false"
-      fi
-      diag="$(opencode_settle_diagnostic_make "unsettled" "$sid" "$active_flag" "$job_count" "$delivered" "$delivered_at" "$idle_at" "$busy" "$idle" "" "$delivered_by" "$idle_outcome" "$outcome" "$message_count" "$pages_read" "$history_capped" "$elapsed_ms" "$fallback_flag" "$start_ms" "false")"
-      BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$diag"
-      if [ -n "$cwd" ] && [ -f "$(state_file_for "$cwd")" ]; then
-        ev_sig="$(printf '%s' "$diag" | jq -c 'del(.elapsed_ms)' 2>/dev/null || printf '%s' "$diag")"
-        if [ "$last_persist_ms" -eq 0 ] || [ "$ev_sig" != "$last_persist_sig" ] ||
-           [ "$now" -ge "$(( last_persist_ms + persist_interval ))" ]; then
-          opencode_settle_diagnostic_record "$cwd" "$diag"
-          if [ "$last_persist_ms" -eq 0 ] || [ "$ev_sig" != "$last_persist_sig" ]; then
-            journal_line="$(opencode_settle_diagnostic_journal_line "$diag")"
-            [ -n "$journal_line" ] && journal_append "$cwd" "$journal_line"
-          fi
-          last_persist_ms="$now"
-          last_persist_sig="$ev_sig"
-        fi
-      fi
-    elif [ "$seen" -eq 0 ] && [ "$(now_ms)" -ge "$first_deadline" ]; then
-      BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$(opencode_settle_diagnostic_make "session_unreadable" "$sid" "null" "null" "null" "null" "null" "null" "null" "" "" "" "" "" "" "" "$elapsed_ms" "false" "$start_ms" "")"
-      return 2
-    fi
-    sleep 0.5 2>/dev/null || sleep 1
-  done
-  if [ "$seen" -eq 0 ]; then
-    BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$(opencode_settle_diagnostic_make "session_unreadable" "$sid" "null" "null" "null" "null" "null" "null" "null" "" "" "" "" "" "" "" "$elapsed_ms" "false" "$start_ms" "")"
-    return 2
-  fi
-  diag="$(opencode_settle_diagnostic_make "timeout" "$sid" \
-    "$([ "${active_rc:-2}" -eq 0 ] && printf true || printf false)" "${job_count:-null}" "${delivered:-}" "${delivered_at:-}" "${idle_at:-}" "${busy:-null}" "${idle:-null}" "" \
-    "${delivered_by:-}" "${idle_outcome:-}" "${outcome:-}" "${message_count:-}" "${pages_read:-}" "${history_capped:-}" "$elapsed_ms" "${fallback_flag:-false}" "$start_ms" "false")"
-  BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$diag"
-  log "warning: OpenCode session $sid did not settle within ${timeout}ms"
-  return 1
 }
 
 # opencode_worker_backfill <project> <key> <worker-json> <cwd> <since-ms>
@@ -2775,6 +2693,8 @@ send_prompt() {
   local out rc code deadline wait_s now remaining rpc_timeout state
   local nonce send_text grace_deadline extra drift_json pre_rc=0 diag
   BOSS_LAST_PROMPT_SENT_MS=""
+  TURN_SEND_RUNNER="$codex_runner"; TURN_SEND_ROLE="$codex_role"
+  TURN_SEND_SESSION="$codex_session_id"; TURN_SEND_STARTED="$codex_started_at"
   nonce="boss-$(sha1_hex "$(now_ms)-$$-${RANDOM:-0}-$text" | cut -c1-16)"
   BOSS_LAST_PROMPT_NONCE="$nonce"
   send_text="$text
@@ -2792,14 +2712,14 @@ Delivery tag (ignore): $nonce"
     local oc_role="${codex_role:-apply}"
     pin_project="${codex_project:-$cwd}"
     if [ -n "$sid" ]; then
-      wait_opencode_idle_boundary "$sid" "$BOSS_OPENCODE_PREPROMPT_TIMEOUT_MS" || pre_rc=$?
+      wait_opencode_idle_boundary "$sid" "${BOSS_OPENCODE_PREPROMPT_TIMEOUT_MS:-$(worker_minutes_ms "$cwd" leftover_job_grace)}" "$cwd" "$agent" || pre_rc=$?
       if [ "$pre_rc" -ne 0 ]; then
         diag="${BOSS_OPENCODE_SETTLE_DIAGNOSTIC:-}"
         opencode_settle_diagnostic_record "$cwd" "$diag"
         if [ "$pre_rc" -eq 1 ]; then
           log "OpenCode session $sid did not become idle before prompting"
           prompt_error_json "worker_settle_timeout" "OpenCode session $sid did not become idle before sending prompt to $agent" "$diag"
-          return 3
+          return 8
         fi
         log "OpenCode session $sid settle evidence unreadable before prompting"
         prompt_error_json "worker_settle_unavailable" "OpenCode session $sid could not be read before sending prompt to $agent" "$diag"
@@ -3081,144 +3001,6 @@ PY
   fi
 }
 
-# wait_codex_settle_evidence <target> <deadline-ms> [<prompt-start-ms>]
-# [<cwd>] [<terminal-at-ms>] -- after Herdr reports terminal for a Codex
-# worker, require bounded quiet/complete evidence from the bound session
-# rollout and project file activity. Falls back to Herdr immediately when no
-# evidence source is readable. Records evidence in settle_diagnostic/journal.
-# Returns 0 settled, 1 timeout.
-wait_codex_settle_evidence() {
-  local target="$1" deadline="$2" prompt_start="${3:-}" cwd="${4:-}" terminal_at="${5:-}"
-  local quiet_ms="${BOSS_CODEX_SETTLE_QUIET_MS:-15000}" poll_ms="${BOSS_CODEX_SETTLE_POLL_MS:-500}"
-  case "$quiet_ms" in ''|*[!0-9]*) quiet_ms=15000 ;; esac
-  case "$poll_ms" in ''|*[!0-9]*|0) poll_ms=500 ;; esac
-  case "$prompt_start" in ''|*[!0-9]*) prompt_start=0 ;; esac
-  case "$terminal_at" in ''|*[!0-9]*|0) terminal_at="$(now_ms)" ;; esac
-  local session_id="" change="" now state herdr_terminal=1 terminal_since="$terminal_at"
-  local session_json session_readable=false session_last="" session_type="" turn_complete=false
-  local project_json project_readable=false project_last="" artifact_latest="" changed_latest=""
-  local last_activity=0 quiet_since="$terminal_at" quiet_for=0 active=false
-  local reason="" rc=0 source="herdr" diag journal_line
-  if [ -n "$cwd" ] && [ -f "$(state_file_for "$cwd")" ]; then
-    change="$(state_read_json "$cwd" | jq -r '.active_change // .active.change // empty' 2>/dev/null || true)"
-  fi
-  while :; do
-    now="$(now_ms)"
-    state="$(agent_state_of "$target")"
-    if [ "$state" = "working" ]; then
-      herdr_terminal=0
-      terminal_since=""
-    elif [ "$herdr_terminal" -eq 0 ] || [ -z "$terminal_since" ]; then
-      herdr_terminal=1
-      terminal_since="$now"
-    fi
-    if [ -z "$session_id" ]; then
-      session_id="$(agent_session_of "$target" 2>/dev/null || true)"
-    fi
-    session_json="$(codex_session_settle_json "$session_id" "$prompt_start")"
-    session_readable="$(printf '%s' "$session_json" | jq -r '.readable // false' 2>/dev/null || printf false)"
-    session_last="$(printf '%s' "$session_json" | jq -r '.last_activity_ms // empty' 2>/dev/null || true)"
-    session_type="$(printf '%s' "$session_json" | jq -r '.last_record_type // empty' 2>/dev/null || true)"
-    turn_complete="$(printf '%s' "$session_json" | jq -r '.turn_complete // false' 2>/dev/null || printf false)"
-    project_json="$(project_turn_activity_json "$cwd" "$change" "$prompt_start")"
-    project_readable="$(printf '%s' "$project_json" | jq -r '.readable // false' 2>/dev/null || printf false)"
-    project_last="$(printf '%s' "$project_json" | jq -r '.last_activity_ms // empty' 2>/dev/null || true)"
-    artifact_latest="$(printf '%s' "$project_json" | jq -r '.artifact_latest_ms // empty' 2>/dev/null || true)"
-    changed_latest="$(printf '%s' "$project_json" | jq -r '.changed_latest_ms // empty' 2>/dev/null || true)"
-    last_activity=0
-    if [ "$session_readable" = "true" ]; then
-      case "$session_last" in ''|*[!0-9]*) ;; *) last_activity="$session_last" ;; esac
-      if [ "$last_activity" -gt "$now" ]; then last_activity="$now"; fi
-    fi
-    if [ "$project_readable" = "true" ]; then
-      case "$project_last" in ''|*[!0-9]*) ;; *) if [ "$project_last" -gt "$last_activity" ]; then last_activity="$project_last"; fi ;; esac
-      if [ "$last_activity" -gt "$now" ]; then last_activity="$now"; fi
-    fi
-    if [ "$state" = "working" ]; then
-      active=true
-      quiet_since="$now"
-      quiet_for=0
-    else
-      active=false
-      quiet_since="$terminal_since"
-      if [ "$last_activity" -gt "$quiet_since" ]; then quiet_since="$last_activity"; fi
-      quiet_for=$(( now - quiet_since ))
-      if [ "$quiet_for" -lt 0 ]; then quiet_for=0; fi
-    fi
-    if [ "$session_readable" = "true" ] && [ "$project_readable" = "true" ]; then
-      source="codex_session+project"
-    elif [ "$session_readable" = "true" ]; then
-      source="codex_session"
-    elif [ "$project_readable" = "true" ]; then
-      source="project"
-    else
-      source="herdr"
-    fi
-    if [ "$herdr_terminal" -eq 1 ] && [ "$session_readable" != "true" ] && [ "$project_readable" != "true" ]; then
-      reason="herdr_fallback"
-      rc=0
-      break
-    fi
-    if [ "$herdr_terminal" -eq 1 ] && [ "$turn_complete" = "true" ]; then
-      reason="turn_complete"
-      rc=0
-      break
-    fi
-    if [ "$herdr_terminal" -eq 1 ] && [ "$active" != "true" ] && [ "$quiet_for" -ge "$quiet_ms" ]; then
-      reason="quiet"
-      rc=0
-      break
-    fi
-    if [ "$now" -ge "$deadline" ]; then
-      reason="timeout"
-      rc=1
-      break
-    fi
-    sleep_ms "$poll_ms"
-  done
-  diag="$(jq -nc \
-    --arg reason "$reason" --arg source "$source" \
-    --arg sid "$session_id" --arg sr "$session_readable" \
-    --arg sl "$session_last" --arg st "$session_type" --arg tc "$turn_complete" \
-    --arg pr "$project_readable" --arg pl "$project_last" \
-    --arg al "$artifact_latest" --arg cl "$changed_latest" \
-    --arg la "$last_activity" --arg qf "$quiet_for" --arg qw "$quiet_ms" \
-    --arg hs "$state" --arg ps "$prompt_start" \
-    --arg active "$active" --arg kind "codex" '
-    def val:
-      if . == "" or . == "null" then null
-      elif . == "true" then true
-      elif . == "false" then false
-      else (tonumber? // .) end;
-    {reason: $reason, kind: "codex", source: $source,
-     session_id: (if $sid == "" then null else $sid end),
-     session_readable: ($sr | val),
-     session_last_activity_at: ($sl | val),
-     session_last_record_type: (if $st == "" then null else $st end),
-     turn_complete: ($tc | val),
-     project_readable: ($pr | val),
-     project_last_activity_at: ($pl | val),
-     artifact_latest_ms: ($al | val),
-     changed_latest_ms: ($cl | val),
-     last_activity_at: ($la | val),
-     quiet_for_ms: ($qf | val),
-     quiet_window_ms: ($qw | val),
-     herdr_state: (if $hs == "" then null else $hs end),
-     active: ($active | val),
-     prompt_start_ms: ($ps | val)}' 2>/dev/null)" || diag="{}"
-  BOSS_CODEX_SETTLE_DIAGNOSTIC="$diag"
-  opencode_settle_diagnostic_record "$cwd" "$diag"
-  if [ -n "$cwd" ] && [ -d "$cwd/.boss" ]; then
-    journal_line="$(printf '%s' "$diag" | jq -r '
-      "Codex worker settle evidence: reason=\(.reason // "unknown") source=\(.source // "unknown") session_readable=\(.session_readable // false) last_activity_at=\(.last_activity_at // "unknown") quiet_for_ms=\(.quiet_for_ms // 0) turn_complete=\(.turn_complete // false) herdr_state=\(.herdr_state // "unknown") artifact_latest_ms=\(.artifact_latest_ms // "unknown")"' 2>/dev/null || true)"
-    [ -n "$journal_line" ] && journal_append "$cwd" "$journal_line"
-  fi
-  if [ "$rc" -ne 0 ]; then
-    log "warning: Codex worker $target did not produce quiet/complete settle evidence before the timeout"
-  fi
-  return "$rc"
-}
-
 # guard_plan_artifacts <project> <change> -- bounded artifact guard after the
 # explore plan worker settles. Polls worker/session/file activity while required
 # artifacts are incomplete, advances when artifacts become ready, pauses with
@@ -3227,16 +3009,14 @@ wait_codex_settle_evidence() {
 # object. Returns 0 ready, 1 timeout, 2 quiet with artifacts missing.
 guard_plan_artifacts() {
   local project="$1" change="$2"
-  local timeout="$BOSS_ARTIFACT_GUARD_TIMEOUT_MS" max_timeout="${BOSS_ARTIFACT_GUARD_MAX_TIMEOUT_MS:-}"
+  local timeout="$BOSS_ARTIFACT_GUARD_TIMEOUT_MS"
   local poll_ms="$BOSS_ARTIFACT_GUARD_POLL_MS"
   local quiet_ms="$BOSS_CODEX_SETTLE_QUIET_MS" effective_quiet
   case "$timeout" in ''|*[!0-9]*|0) timeout=180000 ;; esac
-  case "$max_timeout" in ''|*[!0-9]*|0) max_timeout=$(( timeout * 4 )) ;; esac
-  if [ "$max_timeout" -lt "$timeout" ]; then max_timeout="$timeout"; fi
   case "$poll_ms" in ''|*[!0-9]*|0) poll_ms=500 ;; esac
   case "$quiet_ms" in ''|*[!0-9]*) quiet_ms=15000 ;; esac
   local state worker kind agent pane_id target session_id prompt_start
-  local started_at start_ms deadline max_deadline now activity_mark
+  local started_at start_ms deadline now activity_mark
   local artifacts_json project_json session_json extend_candidate
   local herdr_state="" session_readable=false session_last="" turn_complete=false
   local project_readable=false project_last="" artifact_latest="" changed_latest=""
@@ -3260,7 +3040,6 @@ guard_plan_artifacts() {
   started_at="$(now_iso)"
   start_ms="$(now_ms)"
   deadline=$(( start_ms + timeout ))
-  max_deadline=$(( start_ms + max_timeout ))
   activity_mark="$start_ms"
   project_json='{"ok":false,"readable":false,"artifact_count":0,"artifact_latest_ms":null,"artifact_mtimes":[],"changed_count":0,"changed_latest_ms":null,"changed_paths":[],"last_activity_ms":null}'
   while :; do
@@ -3304,9 +3083,13 @@ guard_plan_artifacts() {
       active=true
       quiet_since="$now"
       quiet_for=0
-      extend_candidate=$(( now + timeout ))
-      if [ "$extend_candidate" -gt "$max_deadline" ]; then extend_candidate="$max_deadline"; fi
-      if [ "$extend_candidate" -gt "$deadline" ]; then deadline="$extend_candidate"; fi
+      # Herdr "working" alone is no progress: only new session or file
+      # activity extends the deadline (there is no cap while it keeps coming).
+      if [ "$last_activity" -gt "$activity_mark" ]; then
+        activity_mark="$last_activity"
+        extend_candidate=$(( now + timeout ))
+        if [ "$extend_candidate" -gt "$deadline" ]; then deadline="$extend_candidate"; fi
+      fi
     else
       active=false
       quiet_since="$start_ms"
@@ -3316,7 +3099,6 @@ guard_plan_artifacts() {
       if [ "$last_activity" -gt "$activity_mark" ]; then
         activity_mark="$last_activity"
         extend_candidate=$(( now + timeout ))
-        if [ "$extend_candidate" -gt "$max_deadline" ]; then extend_candidate="$max_deadline"; fi
         if [ "$extend_candidate" -gt "$deadline" ]; then deadline="$extend_candidate"; fi
       fi
       if [ "$kind" = "codex" ] && [ "$session_readable" = "true" ] && [ "$turn_complete" = "true" ]; then
@@ -3333,7 +3115,7 @@ guard_plan_artifacts() {
           outcome="artifacts_missing"
           rc=2
         else
-          outcome="worker_settle_timeout"
+          outcome="standstill"
           rc=1
         fi
         break
@@ -3345,7 +3127,7 @@ guard_plan_artifacts() {
         break
       fi
       if [ "$now" -ge "$deadline" ]; then
-        outcome="worker_settle_timeout"
+        outcome="standstill"
         rc=1
         break
       fi
@@ -3361,7 +3143,7 @@ guard_plan_artifacts() {
     --arg outcome "$outcome" --arg change "$change" \
     --arg started_at "$started_at" --arg at "$(now_iso)" \
     --argjson elapsed "$elapsed_ms" --argjson timeout "$timeout" \
-    --argjson max_timeout "$max_timeout" --argjson extended "$extended_ms" \
+    --argjson extended "$extended_ms" \
     --argjson quiet_window "$effective_quiet" \
     --argjson artifacts "$artifacts_json" --argjson p "$project_json" \
     --arg kind "$kind" --arg agent "$agent" --arg pane "$pane_id" \
@@ -3378,7 +3160,7 @@ guard_plan_artifacts() {
       elif . == "false" then false
       else (tonumber? // .) end;
     {outcome: $outcome, change: $change, started_at: $started_at, at: $at,
-     elapsed_ms: $elapsed, timeout_ms: $timeout, max_timeout_ms: $max_timeout,
+     elapsed_ms: $elapsed, timeout_ms: $timeout,
      extended_ms: $extended, quiet_window_ms: $quiet_window,
      artifacts: $artifacts,
      artifact_mtimes: (($p.artifact_mtimes // []) | .[0:50]),
@@ -3416,124 +3198,736 @@ guard_plan_artifacts() {
   return "$rc"
 }
 
-# wait_worker_settle <agent-or-pane> [<timeout-ms>] [<kind>] [<session-id>]
-# [<prompt-start-ms>] [<cwd>] -- wait until the native agent settles
-# (idle/done/blocked). OpenCode mini keeps Herdr's status idle during a turn,
-# so for kind=opencode wait on the OpenCode session timing record instead.
-# Codex requires bounded quiet/complete evidence after Herdr reports terminal.
-# Returns 0 on settlement, 1 on timeout, and 2 when a real OpenCode runtime
-# cannot bind the worker to a readable session; the Herdr fallback is only for
-# stub environments where the OpenCode session list is unavailable.
+turn_int() {
+  case "$1" in ''|*[!0-9]*) printf '%s' "${2:-0}" ;; *) printf '%s' "$1" ;; esac
+}
+
+# turn_tree_fingerprint <project> -- a fingerprint of HEAD and of the dirty
+# working tree (code files, not the change artifacts); it differs before and
+# after a turn exactly when the turn changed code.
+turn_tree_fingerprint() {
+  sha1_hex "$(git -C "$1" rev-parse HEAD 2>/dev/null || printf none) $(worker_dirty_snapshot_json "$1")"
+}
+
+# worker_turn_rc_map <wait-rc> -- the return code of the worker functions that
+# stand for the outcome of the wait: 2 unreadable, 3 standstill, 5 limit, 6
+# dialog, 7 crashed (4 is a model mismatch).
+worker_turn_rc_map() {
+  case "$1" in
+    2) printf 2 ;; 5) printf 5 ;; 6) printf 6 ;; 7) printf 7 ;; *) printf 3 ;;
+  esac
+}
+
+# worker_turn_rc_die <wait-rc> <what> -- a one-shot command whose worker turn
+# did not finish names the outcome as an error.
+worker_turn_rc_die() {
+  local rc="$1" what="$2"
+  case "$rc" in
+    2) die_json "worker_settle_unavailable" "$what could not be bound to a readable worker record; the turn may still be running" "$BOSS_TURN_DETAIL" ;;
+    5) die_json "limit_reached" "$what stopped because its usage limit was reached" \
+         "$(jq -nc --argjson l "${BOSS_TURN_LIMIT_JSON:-null}" '{limit: $l}')" ;;
+    6) die_json "dialog_open" "$what shows a dialog that needs input" "$BOSS_TURN_DETAIL" ;;
+    7) die_json "crashed" "$what ended without finishing" "$BOSS_TURN_DETAIL" ;;
+    *) die_json "standstill" "$what made no progress for the configured standstill time. The worker is kept and its work is not touched (see boss status); wait for it, prompt it again in its pane, or stop the change with boss stop" "$BOSS_TURN_DETAIL" ;;
+  esac
+}
+
+# process_is_live <pid> -- running; a process that only awaits reaping is gone.
+process_is_live() {
+  kill -0 "$1" 2>/dev/null || return 1
+  [ "$(ps -o stat= -p "$1" 2>/dev/null | cut -c1)" != "Z" ]
+}
+
+# worker_leftovers_clear <project> <target> <why> -- end the processes of a
+# worker that block the next step, but only those that provably belong to it:
+# they descend from its pane or were recorded as its children during the turn,
+# and their working directory is inside the project. TERM first, KILL after a
+# short wait. Anything else that blocks is only reported to the chat session.
+# Returns 0 when something was ended.
+worker_leftovers_clear() {
+  local project="$1" target="$2" why="${3:-blocks the next step}"
+  local roots rows recorded also req split own foreign pid cmd secs ended=0 wait_ms n i alive
+  roots="$(turn_pane_roots "$target" 2>/dev/null || true)"
+  recorded="$(state_read_json "$project" 2>/dev/null | jq -c '.worker_turn.children // []' 2>/dev/null || printf '[]')"
+  also="$(printf '%s' "$recorded" | jq -r 'map(tostring) | join(",")' 2>/dev/null || true)"
+  [ -n "$roots" ] || [ -n "$also" ] || return 1
+  rows="$(turn_ps_table | python3 "$(boss_turn_py)" tree --roots "${roots:-0}" --also "$also" --cwd 2>/dev/null || true)"
+  [ -n "$rows" ] || return 1
+  req="$(jq -nc --argjson r "$(printf '%s' "$rows" | jq -c '.rows')" --arg roots "${roots:-}" --argjson rec "$recorded" --arg p "$project" \
+    '{rows: $r, roots: ($roots | split(",") | map(tonumber? // empty)), recorded: $rec, project: $p}')"
+  split="$(python3 "$(boss_turn_py)" own-processes <<<"$req" 2>/dev/null || true)"
+  [ -n "$split" ] || return 1
+  own="$(printf '%s' "$split" | jq -c '.own')"
+  foreign="$(printf '%s' "$split" | jq -c '.foreign')"
+  n="$(printf '%s' "$own" | jq 'length')"
+  wait_ms="$(turn_int "${BOSS_LEFTOVER_TERM_WAIT_MS:-}" 3000)"
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    pid="$(printf '%s' "$own" | jq -r ".[$i].pid")"
+    cmd="$(printf '%s' "$own" | jq -r ".[$i].command" | cut -c1-200)"
+    secs="$(printf '%s' "$own" | jq -r ".[$i].etime_s // 0 | floor")"
+    kill -TERM "$pid" 2>/dev/null || true
+    alive=1
+    local waited=0
+    while [ "$waited" -lt "$wait_ms" ]; do
+      process_is_live "$pid" || { alive=0; break; }
+      sleep_ms 200; waited=$((waited + 200))
+    done
+    if [ "$alive" -eq 1 ] && process_is_live "$pid"; then
+      kill -KILL "$pid" 2>/dev/null || true
+      journal_append "$project" "ended leftover process $pid of the worker with KILL after TERM was ignored (it ran $((secs / 60)) min): $cmd"
+    else
+      journal_append "$project" "ended leftover process $pid of the worker with TERM (it ran $((secs / 60)) min): $cmd"
+    fi
+    state_update "$project" '.leftovers_ended = ((.leftovers_ended // []) + [{pid: $pid, command: $cmd, duration_s: $secs, why: $why, at: $at}])' \
+      --argjson pid "$pid" --arg cmd "$cmd" --argjson secs "${secs:-0}" --arg why "$why" --arg at "$(now_iso)" 2>/dev/null || true
+    ended=1
+    i=$((i + 1))
+  done
+  if [ "$ended" -eq 0 ] && [ "$(printf '%s' "$foreign" | jq 'length')" -gt 0 ]; then
+    chat_message_add "$project" standstill "" \
+      "A process blocks the next worker step ($why) but it cannot be assigned to the worker, so it was not ended: $(printf '%s' "$foreign" | jq -r '[.[:3][] | "pid \(.pid) \(.command[0:80])"] | join("; ")')" \
+      "End it yourself if it is unwanted, then run: boss resume" "" "leftover:$(printf '%s' "$foreign" | jq -r '[.[].pid] | join(",")')" '{}' || true
+  fi
+  [ "$ended" -eq 1 ]
+}
+
+# --- one wait loop for a worker turn ------------------------------------------
+#
+# wait_worker_settle waits for the end of one worker turn. There is no fixed
+# maximum: the turn runs as long as one signal moves (session activity, files
+# in the project, the test log, CPU time of the worker's own child processes).
+# After [workers] standstill_min without any movement the chat session is told
+# and decides; the worker is kept. Every wait ends with exactly one outcome
+# (runtime/lib/boss_turn.py classifies it):
+#
+#   rc 0  finished (also `question`, which is recorded as a worker question)
+#   rc 1  standstill, ended by the decision to stop the turn (or no loop runs)
+#   rc 2  a source of evidence could not be read for read_failure_min
+#   rc 5  limit_reached   (BOSS_TURN_LIMIT_JSON holds the message and reset)
+#   rc 6  dialog_open     (BOSS_TURN_DETAIL holds the dialog text and remedy)
+#   rc 7  crashed         (BOSS_TURN_DETAIL holds the reason)
+BOSS_TURN_OUTCOME=""
+BOSS_TURN_DETAIL='{}'
+BOSS_TURN_LIMIT_JSON='null'
+TURN_SEND_RUNNER="" TURN_SEND_ROLE="" TURN_SEND_SESSION="" TURN_SEND_STARTED=""
+TURN_BACKOFF_MS=1000
+TURN_RF_ERROR="" TURN_RF_SOURCE=""
+
+# turn_read_fail <source> <error> -- note a failed read of one source. Sets
+# TURN_BACKOFF_MS (growing). Returns 0 while the failure is young and 1 once
+# the source has failed for read_failure_min without a success in between.
+turn_read_fail() {
+  local src="$1" now first n
+  now="$(now_ms)"
+  first="$(eval "printf '%s' \"\${TURN_RF_${src}_FIRST:-}\"")"
+  if [ -z "$first" ]; then first="$now"; eval "TURN_RF_${src}_FIRST=$first"; fi
+  n="$(eval "printf '%s' \"\${TURN_RF_${src}_N:-0}\"")"
+  n=$((n + 1))
+  eval "TURN_RF_${src}_N=$n"
+  TURN_RF_ERROR="${2:-unreadable}"
+  TURN_RF_SOURCE="$src"
+  [ "$n" -le 5 ] || n=5
+  TURN_BACKOFF_MS=$(( 500 * (1 << n) ))
+  [ $(( now - first )) -lt "${TURN_READ_FAIL_MS:-300000}" ]
+}
+
+turn_read_ok() {
+  eval "TURN_RF_${1}_FIRST=''; TURN_RF_${1}_N=0"
+}
+
+# turn_herdr_probe <target> -- sets T_STATE (Herdr status) and T_GONE (1 when
+# Herdr no longer knows the agent or pane).
+turn_herdr_probe() {
+  local out
+  out="$(exec 8>&-; herdr agent get "$1" 2>/dev/null || true)"
+  T_STATE="$(printf '%s' "$out" | jq -r '.result.agent.agent_status // empty' 2>/dev/null || true)"
+  T_GONE=0
+  case "$(printf '%s' "$out" | jq -r '.error.code // empty' 2>/dev/null || true)" in
+    *not_found*|*no_such*|*unknown_agent*|*unknown_pane*) T_GONE=1 ;;
+  esac
+}
+
+# turn_pane_roots <target> -- comma separated pids that start the worker's
+# process tree: the foreground processes of its pane (the harness itself).
+turn_pane_roots() {
+  local pane out
+  pane="$(exec 8>&-; herdr agent get "$1" 2>/dev/null | jq -r '.result.agent.pane_id // empty' 2>/dev/null || true)"
+  [ -n "$pane" ] || pane="$1"
+  out="$(exec 8>&-; herdr pane process-info --pane "$pane" 2>/dev/null || true)"
+  printf '%s' "$out" | jq -r '[.result.process_info.foreground_processes[]?.pid] | map(tostring) | join(",")' 2>/dev/null || true
+}
+
+turn_ps_table() {
+  if [ -n "${BOSS_TURN_PS_FILE:-}" ] && [ -f "$BOSS_TURN_PS_FILE" ]; then
+    cat "$BOSS_TURN_PS_FILE"
+  else
+    ps -axo pid=,ppid=,cputime=,etime=,command= 2>/dev/null || true
+  fi
+}
+
+# turn_children_json <roots> [--cwd] -- {pids, cpu_s, rows} of the processes
+# below the roots. Empty when no roots are known.
+turn_children_json() {
+  local roots="$1"
+  [ -n "$roots" ] || { printf '{"pids":[],"cpu_s":0,"rows":[]}\n'; return 0; }
+  turn_ps_table | python3 "$(boss_turn_py)" tree --roots "$roots" ${2:+"$2"} 2>/dev/null ||
+    printf '{"pids":[],"cpu_s":0,"rows":[]}\n'
+}
+
+# turn_files_signal <project> <change> <since-ms> -- a signature of the file
+# activity of the turn and of the size of the gate's test log.
+turn_files_signal() {
+  local project="$1" change="$2" since="$3" act log size=0
+  [ -n "$project" ] && [ -d "$project" ] || return 0
+  act="$(project_turn_activity_json "$project" "$change" "$since" 2>/dev/null | jq -r '[.last_activity_ms // 0, .changed_count // 0, .artifact_count // 0] | join(":")' 2>/dev/null || true)"
+  log="$(jq -r '.log // empty' "$project/.boss/test-operation.json" 2>/dev/null || true)"
+  if [ -n "$log" ] && [ -f "$log" ]; then size="$(wc -c <"$log" 2>/dev/null | tr -d ' ')"; fi
+  printf 'f%s:t%s' "$act" "$size"
+}
+
+# turn_expect_json <project> -- whether the turn is expected to leave a result
+# (explore: the change artifacts, apply: all tasks ticked) and whether it is.
+turn_expect_json() {
+  local project="$1" what change dir
+  [ -n "$project" ] && [ -f "$(state_file_for "$project")" ] || { printf '{"expect_result":false}\n'; return 0; }
+  what="$(state_read_json "$project" | jq -r '.worker_turn.what // empty' 2>/dev/null || true)"
+  change="$(state_read_json "$project" | jq -r '.active_change // .active.change // empty' 2>/dev/null || true)"
+  dir="$project/openspec/changes/$change"
+  case "$what" in
+    explore)
+      jq -nc --argjson r "$(artifacts_ready_json "$project" "$change" | jq -c '.ready')" '{expect_result: true, result_present: $r}'
+      ;;
+    apply)
+      if [ -f "$dir/tasks.md" ]; then
+        if grep -q '^[[:space:]]*- \[ \]' "$dir/tasks.md" 2>/dev/null; then
+          printf '{"expect_result":true,"result_present":false}\n'
+        else
+          printf '{"expect_result":true,"result_present":true}\n'
+        fi
+      else
+        printf '{"expect_result":false}\n'
+      fi
+      ;;
+    *) printf '{"expect_result":false}\n' ;;
+  esac
+}
+
+# turn_record_children <project> <pids-json> -- remember the child processes
+# seen during the turn; leftovers are only ended when they are among them.
+turn_record_children() {
+  local project="$1" pids="$2"
+  [ -f "$(state_file_for "$project")" ] || return 0
+  state_update "$project" '
+    .worker_turn = ((.worker_turn // {}) + {children: (((.worker_turn.children // []) + $p) | unique)})' \
+    --argjson p "$pids" 2>/dev/null || true
+}
+
+# turn_progress_record <project> <json> -- current activity for boss status.
+turn_progress_record() {
+  [ -n "$1" ] && [ -f "$(state_file_for "$1")" ] || return 0
+  state_update "$1" '.turn_progress = $p | .updated_at = $at' --argjson p "$2" --arg at "$(now_iso)" 2>/dev/null || true
+}
+
+turn_progress_clear() {
+  [ -n "$1" ] && [ -f "$(state_file_for "$1")" ] || return 0
+  state_update "$1" 'if .turn_progress == null then . else .turn_progress = null end' 2>/dev/null || true
+}
+
+# turn_outcome_record <project> <outcome> <derived> <detail-json> -- one journal
+# line and the state record for the outcome of a turn.
+turn_outcome_record() {
+  local project="$1" outcome="$2" derived="$3" detail="${4:-{\}}"
+  BOSS_TURN_OUTCOME="$outcome"
+  BOSS_TURN_DETAIL="$detail"
+  [ -n "$project" ] && [ -f "$(state_file_for "$project")" ] || return 0
+  state_update "$project" '.last_turn = {outcome: $o, derived: ($d == "true"), at: $at, detail: $x} | .updated_at = $at' \
+    --arg o "$outcome" --arg d "$derived" --arg at "$(now_iso)" --argjson x "$detail" 2>/dev/null || true
+  journal_append "$project" "worker turn outcome: $outcome$([ "$derived" = "true" ] && printf ' (derived from Herdr and project evidence)')" 2>/dev/null || true
+}
+
+# question_from_turn <project> <text> -- a worker that ended its turn with a
+# plain question instead of `boss ask`: record it like boss ask would, so that
+# the answer flows back into the same session.
+question_from_turn() {
+  local project="$1" text="$2" state change record id
+  [ -f "$(state_file_for "$project")" ] || return 1
+  state="$(state_read_json "$project")"
+  change="$(jq -r '.active_change // .active.change // empty' <<<"$state")"
+  [ -n "$change" ] || return 1
+  text="$(printf '%s' "$text" | tail -c 1500)"
+  record="$(jq -nc --arg change "$change" --arg q "$text" --arg at "$(now_iso)" --argjson at_s "$(date +%s)" \
+    --argjson worker "$(jq -c '(.worker_turn.role // "") as $r | (.workers[$r] // .worker // {}) | {pane_id, tab_id, session_id, agent}' <<<"$state")" '
+    {change: $change, category: "product", question: $q, options: [], recommendation: null,
+     asked_at: $at, asked_at_s: $at_s, manual: false, worker: $worker, answer: null, delivered_at: null, from_answer: true}')"
+  state_update "$project" '
+    ((.question_seq // 0) + 1) as $n
+    | .question_seq = $n
+    | ($q + {id: ("q-\($n)-\($q.asked_at_s)"), token: ("turn-" + $at), phase: .phase,
+             what: (.worker_turn.what // "apply"), role: (.worker_turn.role // "apply")}) as $new
+    | .questions = ((.questions // []) + [$new])
+    | .updated_at = $q.asked_at
+  ' --argjson q "$record" --arg at "$(now_ms)" || return 1
+  id="$(state_read_json "$project" | jq -r '.questions | last | .id')"
+  journal_append "$project" "worker question $id (product, from the last answer) for $change: $(one_line "$text")"
+}
+
+# turn_standstill_open <project> <change> <idle-ms> <last-progress-ms> <tail>
+# -- tell the chat session; prints the request id. The worker keeps running.
+turn_standstill_open() {
+  local project="$1" change="$2" idle_ms="$3" last_ms="$4" tail="$5" at reason ctx req
+  at="$(date -r "$((last_ms / 1000))" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -d "@$((last_ms / 1000))" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '%s' "$last_ms")"
+  reason="because the worker made no progress for $((idle_ms / 60000)) min (last progress at $at); it keeps running"
+  ctx="$(jq -nc --arg change "$change" --argjson last "$last_ms" --argjson idle "$idle_ms" --arg tail "$tail" \
+    --arg phase "$(state_read_json "$project" | jq -r '.phase // empty' 2>/dev/null)" --arg evidence "${TURN_EVIDENCE_TEXT:-}" '
+    {status: "standstill", change: $change, phase: $phase, last_progress_ms: $last, idle_ms: $idle, evidence: $evidence,
+     cause: {worker_output: $tail, remedy: "wait: keep waiting; prompt: prompt the same session again; inspect: stop the turn and stay paused. Progress before a decision closes this request."}}')"
+  req="$(operator_request_create "$project" standstill "$reason" "$ctx")" || return 1
+  printf '%s' "$req" | jq -r '.id // empty'
+}
+
+# turn_request_close <project> <request-id> <resolution> -- consume a standstill
+# request of this wait and mark its message handled.
+turn_request_close() {
+  local project="$1" id="$2" resolution="$3" ids
+  state_update "$project" '
+    if (.pending_request.id? // "") == $id
+    then .last_request = (.pending_request + {status: $r}) | .pending_request = null | .updated_at = $at
+    else . end' --arg id "$id" --arg r "$resolution" --arg at "$(now_iso)" 2>/dev/null || true
+  ids="$(inbox_py inbox-list "$project" 2>/dev/null | jq -r --arg id "$id" '.[] | select(.request_id == $id) | .id' 2>/dev/null || true)"
+  # shellcheck disable=SC2086  # message ids contain no spaces
+  [ -z "$ids" ] || inbox_py inbox-mark "$project" handled runtime $ids >/dev/null 2>&1 || true
+}
+
+# turn_worker_tail <target> -- the last visible output of the worker.
+turn_worker_tail() { pane_visible_tail "$1" 20; }
+
 wait_worker_settle() {
-  local target="$1" timeout="${2:-$BOSS_AGENT_SETTLE_TIMEOUT_MS}" kind="${3:-}" sid="${4:-}"
+  local target="$1" override="${2:-}" kind="${3:-}" sid="${4:-}"
   local prompt_start="${5:-}" cwd="${6:-}" nonce="${BOSS_LAST_PROMPT_NONCE:-}"
-  local out rc state deadline settle_start terminal_at
-  if [ "$kind" = "opencode" ]; then
-    local oc_rc=0 available=0 resolved="" diag journal_line
-    if [ -n "$sid" ]; then
-      wait_opencode_settle "$sid" "$timeout" "$prompt_start" "$nonce" "$cwd" || oc_rc=$?
-      if [ "$oc_rc" -eq 0 ]; then
-        opencode_settle_finish_success "$cwd"
+  local mode="herdr" start_ms now_start loop_driven=0 change="" tail
+  local standstill_ms notice_ms
+  local progress_last sig last_sig="" notice_sent=0 reported_id="" reported=0 reported_at=0 lasting=0 empty_json='{}'
+  local ended=0 ev='{"readable":false}' T_STATE="" T_GONE=0 gone_n=0 blocked_n=0
+  local files_sig="" cpu_sig="" sample_at=0 sample_ms=5000 roots="" tree children_pids
+  local persist_at=0 poll_ms=500 ev_at=0 terminal_since=0
+  # OpenCode probe state
+  local oc_confirmed="" job_floor=0 oc_active_flag=false oc_jobs=0 oc_path="" oc_diag="" oc_msg_count="" leftover_since=0
+  local oc_idle_ready=0
+  # Codex probe state
+  local quiet_ms="${BOSS_CODEX_SETTLE_QUIET_MS:-15000}" cx_poll="${BOSS_CODEX_SETTLE_POLL_MS:-500}"
+  local cx_reason="" cx_source="herdr" cx_diag="" cx_session=""
+  local cls outcome derived exp detail limit_json ans
+  case "$quiet_ms" in ''|*[!0-9]*) quiet_ms=15000 ;; esac
+  case "$cx_poll" in ''|*[!0-9]*|0) cx_poll=500 ;; esac
+  BOSS_TURN_OUTCOME=""
+  BOSS_TURN_DETAIL='{}'
+  BOSS_TURN_LIMIT_JSON='null'
+  BOSS_OPENCODE_SETTLE_PATH=""
+  now_start="$(now_ms)"
+  case "$prompt_start" in
+    ''|*[!0-9]*) start_ms=$(( now_start - 5000 )) ;;
+    *) start_ms="$prompt_start" ;;
+  esac
+  standstill_ms="$(turn_int "$override" "$(worker_minutes_ms "$cwd" standstill)")"
+  notice_ms="$(worker_minutes_ms "$cwd" long_turn_notice)"
+  TURN_READ_FAIL_MS="$(worker_minutes_ms "$cwd" read_failure)"
+  [ -z "${BOSS_TURN_SAMPLE_MS:-}" ] || sample_ms="$(turn_int "$BOSS_TURN_SAMPLE_MS" 5000)"
+  [ -z "${BOSS_TURN_POLL_MS:-}" ] || poll_ms="$(turn_int "$BOSS_TURN_POLL_MS" 500)"
+  [ "$poll_ms" -gt 0 ] || poll_ms=500
+  if [ -n "${BOSS_RUN_PROJECT:-}" ] && [ -n "$cwd" ] && [ -f "$(state_file_for "$cwd")" ]; then loop_driven=1; fi
+  if [ -n "$cwd" ] && [ -f "$(state_file_for "$cwd")" ]; then
+    change="$(state_read_json "$cwd" | jq -r '.active_change // .active.change // empty' 2>/dev/null || true)"
+  fi
+  turn_read_ok opencode_session; turn_read_ok opencode_active; turn_read_ok opencode_jobs; turn_read_ok opencode_messages
+
+  # --- bind the harness record -------------------------------------------
+  case "$kind" in
+    codex) mode="codex" ;;
+    claude) mode="claude" ;;
+    opencode)
+      mode="opencode"
+      local seen=0 bind_deadline=$(( now_start + 2000 )) detail_json
+      if [ -n "$sid" ]; then
+        while [ "$(now_ms)" -lt "$bind_deadline" ]; do
+          detail_json="$(opencode_session_detail_json "$sid")"
+          if printf '%s' "$detail_json" | jq -e --arg sid "$sid" '.id == $sid' >/dev/null 2>&1; then seen=1; break; fi
+          sleep 0.2 2>/dev/null || sleep 1
+        done
+      fi
+      if [ "$seen" -eq 0 ]; then
+        if [ -n "$cwd" ] && opencode_session_list_json "$cwd" >/dev/null 2>&1; then
+          if [ -z "$sid" ]; then
+            sid="$(opencode_resolve_session_id "$cwd" "$start_ms" null "$BOSS_OPENCODE_SESSION_WAIT_MS" 2>/dev/null || true)"
+          fi
+          if [ -z "$sid" ] || ! printf '%s' "$(opencode_session_detail_json "$sid")" | jq -e --arg sid "$sid" '.id == $sid' >/dev/null 2>&1; then
+            BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$(opencode_settle_diagnostic_make "session_unreadable" "$sid" "null" "null" "null" "null" "null" "null" "null" "" "" "" "" "" "" "" "0" "false" "$start_ms" "")"
+            opencode_settle_diagnostic_record "$cwd" "$BOSS_OPENCODE_SETTLE_DIAGNOSTIC"
+            [ -z "$cwd" ] || [ ! -d "$cwd/.boss" ] || journal_append "$cwd" "$(opencode_settle_diagnostic_journal_line "$BOSS_OPENCODE_SETTLE_DIAGNOSTIC")"
+            log "error: cannot settle OpenCode worker $target: no readable session timing record"
+            turn_outcome_record "$cwd" crashed false "$(jq -nc '{reason: "session_unreadable"}')" >/dev/null
+            BOSS_TURN_OUTCOME="unreadable"
+            return 2
+          fi
+        else
+          # OpenCode session listing is unavailable (stub/test runtime): the
+          # Herdr state decides.
+          mode="herdr"
+        fi
+      fi
+      ;;
+  esac
+  if [ "$mode" != "herdr" ] || [ "$kind" = "claude" ] || [ "$kind" = "codex" ]; then
+    roots="$(turn_pane_roots "$target" 2>/dev/null || true)"
+  fi
+  progress_last="$now_start"
+
+  # --- the loop ---------------------------------------------------------------
+  while :; do
+    local now poll_fail=0 herdr_terminal=0 progress_sig_part=""
+    lasting=0
+    now="$(now_ms)"
+    turn_herdr_probe "$target"
+    if [ "$T_GONE" -eq 1 ]; then gone_n=$((gone_n + 1)); else gone_n=0; fi
+    case "$T_STATE" in idle|done|"") [ "$T_GONE" -eq 1 ] || herdr_terminal=1 ;; esac
+    if [ "$T_STATE" = "blocked" ]; then blocked_n=$((blocked_n + 1)); else blocked_n=0; fi
+
+    # crashed: the pane or agent is gone
+    if [ "$gone_n" -ge 3 ]; then
+      tail="$(turn_worker_tail "$target")"
+      turn_outcome_record "$cwd" crashed false "$(jq -nc --arg r "the worker pane or agent is gone" --arg t "$tail" '{reason: $r, worker_output: $t}')"
+      return 7
+    fi
+    # dialog: Herdr reports a worker waiting for input
+    if [ "$blocked_n" -ge 2 ]; then
+      tail="$(turn_worker_tail "$target")"
+      detail="$(python3 "$(boss_turn_py)" dialog <<<"$tail" 2>/dev/null || printf 'null')"
+      [ "$detail" != "null" ] || detail="$(jq -nc --arg t "$tail" '{text: $t, remedy: "the worker waits for input; answer it in the worker pane"}')"
+      turn_outcome_record "$cwd" dialog_open false "$detail"
+      return 6
+    fi
+
+    # --- harness probes ---------------------------------------------------------
+    ended=0
+    case "$mode" in
+      opencode)
+        local detail_json busy idle oc_outcome active_rc job_count collected evidence delivered delivered_at delivered_id idle_at idle_id idle_outcome
+        local message_count pages_read history_capped elapsed_ms delivered_ready fallback_ready sig_ready reason fallback_flag delivered_by evidence_delivered_by diag
+        elapsed_ms=$(( now - now_start ))
+        detail_json="$(opencode_session_detail_json "$sid")"
+        if ! printf '%s' "$detail_json" | jq -e --arg sid "$sid" '.id == $sid' >/dev/null 2>&1; then
+          poll_fail=1; TURN_RF_ERROR="session detail unreadable"
+          turn_read_fail opencode_session "session detail unreadable" || lasting=1
+          oc_diag="$(opencode_settle_diagnostic_make "session_unreadable" "$sid" "null" "null" "null" "null" "null" "null" "null" "" "" "" "" "" "" "" "$elapsed_ms" "false" "$start_ms" "")"
+        else
+          turn_read_ok opencode_session
+          busy="$(printf '%s' "$detail_json" | jq -r '.time.busy // 0' 2>/dev/null || printf 0)"
+          idle="$(printf '%s' "$detail_json" | jq -r '.time.idle // 0' 2>/dev/null || printf 0)"
+          oc_outcome="$(printf '%s' "$detail_json" | jq -r '.outcome // empty' 2>/dev/null || true)"
+          case "$busy" in ''|*[!0-9]*) busy=0 ;; esac
+          case "$idle" in ''|*[!0-9]*) idle=0 ;; esac
+          opencode_session_is_active "$sid"; active_rc=$?
+          oc_active_flag="$([ "$active_rc" -eq 0 ] && printf true || printf false)"
+          if [ "$active_rc" -eq 2 ]; then
+            poll_fail=1
+            turn_read_fail opencode_active "active sessions unreadable" || lasting=1
+            oc_diag="$(opencode_settle_diagnostic_make "unreadable_active" "$sid" "null" "null" "null" "null" "null" "$busy" "$idle" "" "" "" "$oc_outcome" "" "" "" "$elapsed_ms" "false" "$start_ms" "")"
+          elif ! job_count="$(opencode_session_running_job_count "$sid")"; then
+            poll_fail=1
+            turn_read_fail opencode_jobs "background jobs unreadable" || lasting=1
+            oc_diag="$(opencode_settle_diagnostic_make "unreadable_jobs" "$sid" "$oc_active_flag" "null" "null" "null" "null" "$busy" "$idle" "" "" "" "$oc_outcome" "" "" "" "$elapsed_ms" "false" "$start_ms" "")"
+          elif ! collected="$(opencode_session_messages_collect_json "$sid" "$start_ms" "$nonce")"; then
+            poll_fail=1
+            turn_read_fail opencode_messages "message history unreadable" || lasting=1
+            oc_diag="$(opencode_settle_diagnostic_make "unreadable_messages" "$sid" "$oc_active_flag" "$job_count" "null" "null" "null" "$busy" "$idle" "" "" "" "$oc_outcome" "" "" "" "$elapsed_ms" "false" "$start_ms" "")"
+          fi
+          if [ "$poll_fail" -eq 0 ]; then
+            turn_read_ok opencode_active; turn_read_ok opencode_jobs; turn_read_ok opencode_messages
+            oc_jobs="$job_count"
+            evidence="$(opencode_evidence_from_collected "$collected" "$start_ms" "$nonce")"
+            delivered="$(printf '%s' "$evidence" | jq -r 'if .delivered == true then "true" else "false" end' 2>/dev/null || printf false)"
+            delivered_at="$(printf '%s' "$evidence" | jq -r '.delivered_at // empty' 2>/dev/null || true)"
+            delivered_id="$(printf '%s' "$evidence" | jq -r '.delivered_id // empty' 2>/dev/null || true)"
+            evidence_delivered_by="$(printf '%s' "$evidence" | jq -r '.delivered_by // empty' 2>/dev/null || true)"
+            idle_at="$(printf '%s' "$evidence" | jq -r '.idle_at // empty' 2>/dev/null || true)"
+            idle_id="$(printf '%s' "$evidence" | jq -r '.idle_id // empty' 2>/dev/null || true)"
+            idle_outcome="$(printf '%s' "$evidence" | jq -r '.idle_outcome // empty' 2>/dev/null || true)"
+            message_count="$(printf '%s' "$evidence" | jq -r '.message_count // empty' 2>/dev/null || true)"
+            pages_read="$(printf '%s' "$evidence" | jq -r '.pages_read // empty' 2>/dev/null || true)"
+            history_capped="$(printf '%s' "$evidence" | jq -r 'if has("history_capped") then (.history_capped | tostring) else empty end' 2>/dev/null || true)"
+            if [ "$job_count" -gt 0 ]; then job_floor="$now"; fi
+            delivered_ready=0; fallback_ready=0; oc_idle_ready=0
+            if [ "$active_rc" -eq 1 ]; then
+              if [ "$delivered" = "true" ] && [ -n "$idle_at" ] && [ "$idle" -ge "$busy" ]; then
+                oc_idle_ready=1
+                if [ "$job_count" -eq 0 ] && { [ "$job_floor" -eq 0 ] || [ "$idle_at" -ge "$job_floor" ]; }; then delivered_ready=1; fi
+              elif [ "$delivered" != "true" ] && [ "$job_count" -eq 0 ] && [ "$oc_outcome" = "succeeded" ] &&
+                   [ "$idle" -gt 0 ] && [ "$idle" -ge "$start_ms" ] && [ "$idle" -ge "$busy" ]; then
+                fallback_ready=1
+              fi
+            fi
+            if [ "$delivered_ready" -eq 1 ]; then
+              sig_ready="${delivered_id:-$delivered_at}:${idle_id:-$idle_at}:${idle_outcome}"
+              delivered_by="${evidence_delivered_by:-prompt}"; fallback_flag="false"; reason="delivered"; oc_path="delivered"
+            elif [ "$fallback_ready" -eq 1 ]; then
+              sig_ready="terminal-session:${oc_outcome}:${busy}:${idle}:${idle_at}:${idle_outcome}"
+              delivered_by="terminal-session"; fallback_flag="true"; reason="settled_fallback"; oc_path="terminal-session"
+            else
+              sig_ready=""
+              delivered_by=""; fallback_flag="false"
+              if [ "$delivered" = "true" ]; then delivered_by="${evidence_delivered_by:-prompt}"; fi
+            fi
+            if [ -n "$sig_ready" ] && [ "$sig_ready" = "$oc_confirmed" ]; then
+              ended=1
+              oc_diag="$(opencode_settle_diagnostic_make "$reason" "$sid" "$oc_active_flag" "$job_count" "$delivered" "$delivered_at" "$idle_at" "$busy" "$idle" "" "$delivered_by" "$idle_outcome" "$oc_outcome" "$message_count" "$pages_read" "$history_capped" "$elapsed_ms" "$fallback_flag" "$start_ms" "true")"
+              ev="$(printf '%s' "$collected" | jq -c --argjson s "$detail_json" '{messages: .messages, session: $s}' | python3 "$(boss_turn_py)" adapt opencode --since-ms "$start_ms" 2>/dev/null || printf '{"readable":false}')"
+            else
+              oc_confirmed="$sig_ready"
+              oc_diag="$(opencode_settle_diagnostic_make "unsettled" "$sid" "$oc_active_flag" "$job_count" "$delivered" "$delivered_at" "$idle_at" "$busy" "$idle" "" "$delivered_by" "$idle_outcome" "$oc_outcome" "$message_count" "$pages_read" "$history_capped" "$elapsed_ms" "$fallback_flag" "$start_ms" "false")"
+            fi
+            oc_msg_count="$message_count"
+            progress_sig_part="oc:${message_count}:${oc_active_flag}:${job_count}:${idle_at}"
+          fi
+        fi
+        # A finished turn with a leftover job: after the grace time the
+        # processes that provably belong to the worker are ended.
+        if [ "$poll_fail" -eq 0 ] && [ "$ended" -eq 0 ] && [ "${oc_idle_ready:-0}" -eq 1 ] && [ "${oc_jobs:-0}" -gt 0 ]; then
+          [ "$leftover_since" -gt 0 ] || leftover_since="$now"
+          if [ $(( now - leftover_since )) -ge "$(worker_minutes_ms "$cwd" leftover_job_grace)" ]; then
+            worker_leftovers_clear "$cwd" "$target" "blocks the end of the turn" || true
+            leftover_since="$now"
+          fi
+        else
+          leftover_since=0
+        fi
+        ;;
+      codex|claude)
+        # The record is read while Herdr reports the end of a turn, and
+        # periodically while it runs (limits, last answer, activity).
+        if [ $(( now - ev_at )) -ge 1000 ] || { [ "$herdr_terminal" -eq 1 ] && [ $(( now - ev_at )) -ge 250 ]; }; then
+          [ -n "$cx_session" ] || cx_session="$(agent_session_of "$target" 2>/dev/null || true)"
+          ev="$(python3 "$(boss_turn_py)" read "$mode" "$cx_session" --since-ms "$start_ms" </dev/null 2>/dev/null || printf '{"readable":false}')"
+          ev_at="$now"
+        fi
+        progress_sig_part="rec:$(printf '%s' "$ev" | jq -r '[.last_activity_ms // 0, .size // 0] | join(":")' 2>/dev/null || true)"
+        if [ "$herdr_terminal" -eq 1 ]; then
+          [ "$terminal_since" -gt 0 ] || terminal_since="$now"
+        else
+          terminal_since=0
+        fi
+        if [ "$herdr_terminal" -eq 1 ]; then
+          if [ "$mode" = "claude" ]; then
+            # A readable record that still shows a running turn means idle is
+            # not enough; without a record Herdr decides.
+            # A record that decides nothing (a thinking-only block, no stop
+            # reason) waits for the next record; Herdr being idle for a stable
+            # period ends the wait so that a turn can never hang on it.
+            if [ "$(printf '%s' "$ev" | jq -r '.ended // false')" = "true" ]; then ended=1
+            elif [ "$(printf '%s' "$ev" | jq -r '.readable // false')" != "true" ]; then ended=1
+            elif [ "$(printf '%s' "$ev" | jq -r '.running // false')" != "true" ] && [ $(( now - terminal_since )) -ge "$quiet_ms" ]; then ended=1; fi
+          else
+            local cx_json cx_readable pj pj_readable pj_last cx_last last_activity quiet_since quiet_for
+            cx_json="$(codex_session_settle_json "$cx_session" "$start_ms")"
+            cx_readable="$(printf '%s' "$cx_json" | jq -r '.readable // false' 2>/dev/null || printf false)"
+            pj="$(project_turn_activity_json "$cwd" "$change" "$start_ms")"
+            pj_readable="$(printf '%s' "$pj" | jq -r '.readable // false' 2>/dev/null || printf false)"
+            cx_last="$(printf '%s' "$cx_json" | jq -r '.last_activity_ms // empty' 2>/dev/null || true)"
+            pj_last="$(printf '%s' "$pj" | jq -r '.last_activity_ms // empty' 2>/dev/null || true)"
+            last_activity=0
+            case "$cx_last" in ''|*[!0-9]*) ;; *) last_activity="$cx_last" ;; esac
+            case "$pj_last" in ''|*[!0-9]*) ;; *) [ "$pj_last" -le "$last_activity" ] || last_activity="$pj_last" ;; esac
+            [ "$last_activity" -le "$now" ] || last_activity="$now"
+            quiet_since="$terminal_since"; [ "$last_activity" -le "$quiet_since" ] || quiet_since="$last_activity"
+            quiet_for=$(( now - quiet_since )); [ "$quiet_for" -ge 0 ] || quiet_for=0
+            if [ "$cx_readable" != "true" ] && [ "$pj_readable" != "true" ]; then cx_reason="herdr_fallback"; cx_source="herdr"; ended=1
+            elif [ "$(printf '%s' "$cx_json" | jq -r '.turn_complete // false')" = "true" ]; then cx_reason="turn_complete"; ended=1
+            elif [ "$quiet_for" -ge "$quiet_ms" ]; then cx_reason="quiet"; ended=1; fi
+            if [ "$cx_readable" = "true" ] && [ "$pj_readable" = "true" ]; then cx_source="codex_session+project"
+            elif [ "$cx_readable" = "true" ]; then cx_source="codex_session"
+            elif [ "$pj_readable" = "true" ]; then cx_source="project"; fi
+            cx_diag="$(jq -nc --arg reason "$cx_reason" --arg source "$cx_source" --arg sid "$cx_session" --argjson cx "$cx_json" --argjson pj "$pj" \
+              --argjson qf "$quiet_for" --argjson qw "$quiet_ms" --arg hs "$T_STATE" --argjson ps "$start_ms" --argjson la "$last_activity" '
+              {reason: $reason, kind: "codex", source: $source, session_id: (if $sid == "" then null else $sid end),
+               session_readable: ($cx.readable // false), session_last_activity_at: ($cx.last_activity_ms // null),
+               session_last_record_type: ($cx.last_record_type // null), turn_complete: ($cx.turn_complete // false),
+               project_readable: ($pj.readable // false), project_last_activity_at: ($pj.last_activity_ms // null),
+               artifact_latest_ms: ($pj.artifact_latest_ms // null), changed_latest_ms: ($pj.changed_latest_ms // null),
+               last_activity_at: $la, quiet_for_ms: $qf, quiet_window_ms: $qw,
+               herdr_state: (if $hs == "" then null else $hs end), active: false, prompt_start_ms: $ps}' 2>/dev/null || printf '{}')"
+          fi
+        fi
+        ;;
+      *)
+        [ "$herdr_terminal" -eq 0 ] || ended=1
+        ;;
+    esac
+
+    # --- a read that keeps failing is a stop ---------------------------------------
+    if [ "$poll_fail" -eq 1 ]; then
+      if [ "$lasting" -eq 1 ]; then
+        BOSS_OPENCODE_SETTLE_DIAGNOSTIC="${oc_diag:-$(opencode_settle_diagnostic_make "unreadable" "$sid" "null" "null" "null" "null" "null" "null" "null" "" "" "" "" "" "" "" "0" "false" "$start_ms" "")}"
+        opencode_settle_diagnostic_record "$cwd" "$BOSS_OPENCODE_SETTLE_DIAGNOSTIC"
+        [ -z "$cwd" ] || [ ! -d "$cwd/.boss" ] || journal_append "$cwd" "$(opencode_settle_diagnostic_journal_line "$BOSS_OPENCODE_SETTLE_DIAGNOSTIC")"
+        BOSS_TURN_OUTCOME="unreadable"
+        BOSS_TURN_DETAIL="$(jq -nc --arg s "$TURN_RF_SOURCE" --arg e "$TURN_RF_ERROR" '{source: $s, error: $e}')"
+        log "error: $TURN_RF_SOURCE could not be read for ${TURN_READ_FAIL_MS}ms: $TURN_RF_ERROR"
+        return 2
+      fi
+      sleep_ms "$TURN_BACKOFF_MS"
+      continue
+    fi
+
+    # --- progress signals (sampled, they cost processes) ----------------------------
+    if [ $(( now - sample_at )) -ge "$sample_ms" ]; then
+      sample_at="$now"
+      files_sig="$(turn_files_signal "$cwd" "$change" "$start_ms")"
+      if [ -n "$roots" ]; then
+        tree="$(turn_children_json "$roots")"
+        cpu_sig="cpu$(printf '%s' "$tree" | jq -r '((.cpu_s // 0) / 2 | floor)' 2>/dev/null || true)"
+        children_pids="$(printf '%s' "$tree" | jq -c '.pids // []' 2>/dev/null || printf '[]')"
+        if [ "$children_pids" != "[]" ] && [ "$ended" -eq 0 ]; then turn_record_children "$cwd" "$children_pids"; fi
+      fi
+    fi
+    sig="${progress_sig_part}|${files_sig}|${cpu_sig}"
+    if [ -n "$last_sig" ] && [ "$sig" != "$last_sig" ]; then progress_last="$now"; fi
+    last_sig="$sig"
+
+    # --- the turn ended: name the outcome ---------------------------------------------
+    if [ "$ended" -eq 1 ]; then
+      exp="$(turn_expect_json "$cwd")"
+      ev="$(jq -nc --argjson ev "$ev" --argjson exp "$exp" --argjson term "$herdr_terminal" '$ev + $exp + {herdr_terminal: ($term == 1)}')"
+      cls="$(python3 "$(boss_turn_py)" classify <<<"$ev" 2>/dev/null || printf '{"outcome":"finished","derived":true}')"
+      outcome="$(printf '%s' "$cls" | jq -r '.outcome // "finished"')"
+      derived="$(printf '%s' "$cls" | jq -r '.derived // false')"
+      if [ "$outcome" = "null" ] || [ -z "$outcome" ]; then
+        ended=0   # the record shows the turn still running: idle is not enough
+      else
+        ans="$(printf '%s' "$ev" | jq -r '.last_answer // ""')"
+        detail="$(jq -nc --arg a "$ans" --argjson ev "$ev" '{last_answer: $a, error: ($ev.error // null), files: ($ev.files // [])}')"
+        case "$mode" in
+          opencode)
+            BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$oc_diag"; BOSS_OPENCODE_SETTLE_PATH="$oc_path"
+            ;;
+          codex)
+            BOSS_CODEX_SETTLE_DIAGNOSTIC="$cx_diag"
+            opencode_settle_diagnostic_record "$cwd" "$cx_diag"
+            if [ -n "$cwd" ] && [ -d "$cwd/.boss" ]; then
+              journal_append "$cwd" "$(printf '%s' "$cx_diag" | jq -r '"Codex worker settle evidence: reason=\(.reason // "unknown") source=\(.source // "unknown") session_readable=\(.session_readable // false) last_activity_at=\(.last_activity_at // "unknown") quiet_for_ms=\(.quiet_for_ms // 0) turn_complete=\(.turn_complete // false) herdr_state=\(.herdr_state // "unknown") artifact_latest_ms=\(.artifact_latest_ms // "unknown")"' 2>/dev/null)"
+            fi
+            ;;
+        esac
+        turn_progress_clear "$cwd"
+        case "$outcome" in
+          limit_reached)
+            BOSS_TURN_LIMIT_JSON="$(printf '%s' "$ev" | jq -c '{message: .limit, reset_epoch: .reset_epoch, reset_text: .reset_text}')"
+            turn_outcome_record "$cwd" limit_reached "$derived" "$detail"
+            return 5
+            ;;
+          crashed)
+            turn_outcome_record "$cwd" crashed "$derived" "$detail"
+            return 7
+            ;;
+          question)
+            if [ -n "$cwd" ] && question_from_turn "$cwd" "$ans"; then
+              turn_outcome_record "$cwd" question "$derived" "$detail"
+              return 0
+            fi
+            turn_outcome_record "$cwd" finished "$derived" "$detail"
+            return 0
+            ;;
+        esac
+        if [ "$mode" = "opencode" ]; then opencode_settle_finish_success "$cwd"; fi
+        turn_outcome_record "$cwd" finished "$derived" "$detail"
         return 0
       fi
-      if [ "$oc_rc" -eq 1 ]; then
-        diag="${BOSS_OPENCODE_SETTLE_DIAGNOSTIC:-}"
-        opencode_settle_diagnostic_record "$cwd" "$diag"
-        if [ -n "$cwd" ] && [ -d "$cwd/.boss" ] && [ -n "$diag" ]; then
-          journal_line="$(opencode_settle_diagnostic_journal_line "$diag")"
-          [ -n "$journal_line" ] && journal_append "$cwd" "$journal_line"
-        fi
-        return 1
-      fi
-      # rc 2: the API did not know this id; check whether a real runtime is
-      # present before deciding between resolution and the stub fallback.
     fi
-    if [ -n "$cwd" ] && opencode_session_list_json "$cwd" >/dev/null 2>&1; then
-      available=1
-    fi
-    if [ "$available" -eq 1 ]; then
-      case "$prompt_start" in ''|*[!0-9]*) prompt_start="$(now_ms)" ;; esac
-      if [ -z "$sid" ]; then
-        resolved="$(opencode_resolve_session_id "$cwd" "$prompt_start" null "$BOSS_OPENCODE_SESSION_WAIT_MS" 2>/dev/null || true)"
-      fi
-      if [ -z "$sid" ] && [ -n "$resolved" ]; then
-        sid="$resolved"
-      fi
-      if [ -n "$sid" ]; then
-        oc_rc=0
-        wait_opencode_settle "$sid" "$timeout" "$prompt_start" "$nonce" "$cwd" || oc_rc=$?
-        if [ "$oc_rc" -eq 0 ]; then
-          opencode_settle_finish_success "$cwd"
-          return 0
+
+    # --- notice for a long turn, standstill ---------------------------------------------
+    if [ "$ended" -eq 0 ]; then
+      local idle_ms=$(( now - progress_last ))
+      if [ "$reported" -eq 1 ]; then
+        if [ "$progress_last" -gt "$reported_at" ]; then
+          turn_request_close "$cwd" "$reported_id" "resolved"
+          journal_append "$cwd" "worker progressed again; the standstill request $reported_id is closed"
+          reported=0; reported_id=""
+        else
+          local pend_choice
+          pend_choice="$(state_read_json "$cwd" | jq -r --arg id "$reported_id" 'select((.pending_request.id? // "") == $id) | .pending_request.answer.choice // empty' 2>/dev/null || true)"
+          case "$pend_choice" in
+            wait)
+              turn_request_close "$cwd" "$reported_id" "answered"
+              journal_append "$cwd" "standstill request $reported_id answered: keep waiting"
+              reported=0; reported_id=""; progress_last="$now"
+              ;;
+            prompt)
+              turn_request_close "$cwd" "$reported_id" "answered"
+              journal_append "$cwd" "standstill request $reported_id answered: prompt the same session again"
+              reported=0; reported_id=""; progress_last="$now"
+              if send_prompt "$target" "You have been silent for a while. Report briefly what you are doing and continue the work you were given; if you are blocked, say what blocks you." \
+                   "$kind" "$cwd" "$sid" "$(now_ms)" "$TURN_SEND_RUNNER" "$cwd" "$TURN_SEND_ROLE" "$TURN_SEND_SESSION" "$TURN_SEND_STARTED" 8>&-; then
+                [ -z "${BOSS_LAST_PROMPT_SENT_MS:-}" ] || start_ms="$BOSS_LAST_PROMPT_SENT_MS"
+                nonce="${BOSS_LAST_PROMPT_NONCE:-$nonce}"; oc_confirmed=""; ev_at=0
+              else
+                BOSS_TURN_OUTCOME="standstill"
+                return 1
+              fi
+              ;;
+            inspect)
+              BOSS_TURN_OUTCOME="standstill"
+              BOSS_TURN_DETAIL="$(jq -nc --arg id "$reported_id" '{request_id: $id, decision: "inspect"}')"
+              turn_progress_clear "$cwd"
+              return 1
+              ;;
+          esac
         fi
-        if [ "$oc_rc" -eq 1 ]; then
-          diag="${BOSS_OPENCODE_SETTLE_DIAGNOSTIC:-}"
-          opencode_settle_diagnostic_record "$cwd" "$diag"
-          if [ -n "$cwd" ] && [ -d "$cwd/.boss" ] && [ -n "$diag" ]; then
-            journal_line="$(opencode_settle_diagnostic_journal_line "$diag")"
-            [ -n "$journal_line" ] && journal_append "$cwd" "$journal_line"
+      elif [ "$idle_ms" -ge "$standstill_ms" ]; then
+        tail="$(turn_worker_tail "$target")"
+        TURN_EVIDENCE_TEXT="mode=$mode herdr_state=${T_STATE:-unknown} signals=$sig"
+        if [ "$mode" = "opencode" ]; then
+          BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$(printf '%s' "${oc_diag:-$empty_json}" | jq -c '.reason = "standstill"' 2>/dev/null || printf '{}')"
+          opencode_settle_diagnostic_record "$cwd" "$BOSS_OPENCODE_SETTLE_DIAGNOSTIC"
+        elif [ "$mode" = "codex" ] && [ -n "$cx_diag" ]; then
+          BOSS_CODEX_SETTLE_DIAGNOSTIC="$(printf '%s' "$cx_diag" | jq -c '.reason = "standstill"')"
+          opencode_settle_diagnostic_record "$cwd" "$BOSS_CODEX_SETTLE_DIAGNOSTIC"
+        elif [ "$mode" = "codex" ]; then
+          BOSS_CODEX_SETTLE_DIAGNOSTIC="$(jq -nc --arg hs "${T_STATE:-unknown}" --argjson ps "$start_ms" '{reason:"standstill", kind:"codex", source:"herdr", session_readable:false, turn_complete:false, herdr_state:$hs, active:true, prompt_start_ms:$ps}')"
+          opencode_settle_diagnostic_record "$cwd" "$BOSS_CODEX_SETTLE_DIAGNOSTIC"
+        fi
+        log "warning: agent $target made no progress for ${idle_ms}ms (last state: ${T_STATE:-unknown})"
+        if [ "$loop_driven" -eq 1 ]; then
+          reported_id="$(turn_standstill_open "$cwd" "$change" "$idle_ms" "$progress_last" "$tail")" || reported_id=""
+          if [ -n "$reported_id" ]; then
+            reported=1; reported_at="$now"
+            journal_append "$cwd" "worker standstill: no progress for $((idle_ms / 60000)) min; request $reported_id waits for a decision while the worker keeps running"
+          else
+            BOSS_TURN_OUTCOME="standstill"
+            BOSS_TURN_DETAIL="$(jq -nc --argjson i "$idle_ms" --arg t "$tail" '{idle_ms: $i, worker_output: $t}')"
+            return 1
           fi
+        else
+          BOSS_TURN_OUTCOME="standstill"
+          BOSS_TURN_DETAIL="$(jq -nc --argjson i "$idle_ms" --arg t "$tail" '{idle_ms: $i, worker_output: $t}')"
           return 1
         fi
+      elif [ "$notice_sent" -eq 0 ] && [ $(( now - now_start )) -ge "$notice_ms" ] && [ "$loop_driven" -eq 1 ]; then
+        notice_sent=1
+        chat_message_add "$cwd" long_turn "$change" \
+          "The worker has been running for $(( (now - now_start) / 60000 )) min and still makes progress (last progress $(( idle_ms / 1000 ))s ago). It is not stopped; this is only a notice." \
+          "Nothing to decide. Check the worker pane if you want to see what it does." "" "long_turn:$change:$start_ms" \
+          "$(jq -nc --argjson d "$(( (now - now_start) / 60000 ))" '{minutes: $d}')" || true
       fi
-      diag="${BOSS_OPENCODE_SETTLE_DIAGNOSTIC:-}"
-      opencode_settle_diagnostic_record "$cwd" "$diag"
-      if [ -n "$cwd" ] && [ -d "$cwd/.boss" ] && [ -n "$diag" ]; then
-        journal_line="$(opencode_settle_diagnostic_journal_line "$diag")"
-        [ -n "$journal_line" ] && journal_append "$cwd" "$journal_line"
-      fi
-      log "error: cannot settle OpenCode worker $target: no readable session timing record"
-      return 2
-    fi
-    # OpenCode session listing is unavailable (stub/test runtime): fall back
-    # to the native Herdr settle wait below.
-  fi
-  settle_start="$(now_ms)"
-  deadline=$(( settle_start + timeout ))
-  terminal_at=0
-  if out="$(exec 8>&-; herdr agent wait "$target" --until idle --until "done" --until blocked --timeout "$timeout" 2>&1)"; then
-    terminal_at="$(now_ms)"
-  else
-    state="$(agent_state_of "$target")"
-    case "$state" in
-      idle|done|blocked|"") terminal_at="$(now_ms)" ;;
-    esac
-  fi
-  if [ "$terminal_at" -eq 0 ]; then
-    while [ "$(now_ms)" -lt "$deadline" ]; do
-      state="$(agent_state_of "$target")"
-      case "$state" in
-        idle|done|blocked|"") terminal_at="$(now_ms)"; break ;;
-        working|unknown) ;;
-      esac
-      sleep 0.2 2>/dev/null || sleep 1
-    done
-  fi
-  if [ "$terminal_at" -eq 0 ]; then
-    if [ "$kind" = "codex" ]; then
-      local to_diag
-      to_diag="$(jq -nc --arg hs "${state:-unknown}" --arg ps "${prompt_start:-0}" --arg qw "${BOSS_CODEX_SETTLE_QUIET_MS:-15000}" '
-        def val: if . == "" or . == "null" then null elif . == "true" then true elif . == "false" then false else (tonumber? // .) end;
-        {reason:"timeout", kind:"codex", source:"herdr", session_id:null,
-         session_readable:false, session_last_activity_at:null,
-         session_last_record_type:null, turn_complete:false,
-         project_readable:false, project_last_activity_at:null,
-         artifact_latest_ms:null, changed_latest_ms:null,
-         last_activity_at:null, quiet_for_ms:0, quiet_window_ms:($qw | val),
-         herdr_state:$hs, active:true, prompt_start_ms:($ps | val)}' 2>/dev/null || printf '{}')"
-      BOSS_CODEX_SETTLE_DIAGNOSTIC="$to_diag"
-      opencode_settle_diagnostic_record "$cwd" "$to_diag"
-      if [ -n "$cwd" ] && [ -d "$cwd/.boss" ]; then
-        journal_append "$cwd" "Codex worker settle evidence: reason=timeout source=herdr session_readable=false last_activity_at=unknown quiet_for_ms=0 turn_complete=false herdr_state=${state:-unknown}"
+      if [ "$persist_at" -eq 0 ] || [ $(( now - persist_at )) -ge "${BOSS_OPENCODE_SETTLE_DIAGNOSTIC_INTERVAL_MS:-5000}" ]; then
+        persist_at="$now"
+        if [ "$mode" = "opencode" ] && [ -n "$oc_diag" ] && [ -n "$cwd" ] && [ -f "$(state_file_for "$cwd")" ]; then
+          BOSS_OPENCODE_SETTLE_DIAGNOSTIC="$oc_diag"
+          opencode_settle_diagnostic_record "$cwd" "$oc_diag"
+        fi
+        turn_progress_record "$cwd" "$(jq -nc --argjson s "$start_ms" --argjson p "$progress_last" --argjson n "$now" --arg m "$mode" --arg hs "${T_STATE:-}" --arg sig "$sig" \
+          '{started_ms: $s, last_progress_ms: $p, idle_ms: ($n - $p), mode: $m, herdr_state: $hs, signals: $sig}')"
       fi
     fi
-    log "warning: agent $target did not settle within ${timeout}ms (last state: ${state:-unknown})"
-    return 1
-  fi
-  if [ "$kind" = "codex" ]; then
-    wait_codex_settle_evidence "$target" "$deadline" "$prompt_start" "$cwd" "$terminal_at" || return $?
-  fi
-  return 0
+    if [ "$mode" = "codex" ]; then sleep_ms "$cx_poll"; else sleep_ms "$poll_ms"; fi
+  done
 }
 
 close_worker_tabs() {
@@ -4363,7 +4757,7 @@ heartbeat_tick() {
 operator_request_actionable() {
   case "${1:-}" in
     tests_failed|review_findings|prompt_failed|worker_settle_unavailable|\
-    worker_settle_timeout|model_mismatch|dirty_workspace|snapshot_error|\
+    worker_settle_timeout|standstill|dialog_open|crashed|model_mismatch|dirty_workspace|snapshot_error|\
     archive_failed|artifacts_missing|review_unverifiable|test_recovery_required|\
     commit_failed|worker_question) return 0 ;;
     *) return 1 ;;
@@ -4472,6 +4866,18 @@ operator_request_choices_json() {
       command: ("boss answer " + .id + " <option number or text> --source operator")}]' <<<"$context"
     return 0
   fi
+  if [ "$kind" = "standstill" ]; then
+    jq -nc --arg id "$id" '
+      [
+        {id: "wait", label: "Keep waiting", description: "The worker keeps running; the standstill clock starts again.",
+         command: ("boss answer " + $id + " wait")},
+        {id: "prompt", label: "Prompt the same session again", description: "Send a short status prompt into the same worker session and keep waiting.",
+         command: ("boss answer " + $id + " prompt")},
+        {id: "inspect", label: "Stop the turn and stay paused", description: "End the wait, keep the worker and its work, and leave the loop paused.",
+         command: ("boss answer " + $id + " inspect")}
+      ]'
+    return 0
+  fi
   case "$kind" in
     commit_failed) retry_desc="After removing what rejected the commit (see the hook output), record retry and run boss resume to commit again." ;;
     dirty_workspace)
@@ -4482,6 +4888,8 @@ operator_request_choices_json() {
     prompt_failed) retry_desc="After fixing the prompt delivery or harness failure, record retry and run boss resume to retry the paused phase." ;;
     worker_settle_unavailable) retry_desc="After confirming the worker is not still running and its session record is readable, record retry and run boss resume to retry the paused phase." ;;
     worker_settle_timeout) retry_desc="After confirming or stopping the still-running worker turn, record retry and run boss resume to retry the paused phase." ;;
+    dialog_open) retry_desc="After answering the dialog in the worker pane, record retry and run boss resume to continue the turn." ;;
+    crashed) retry_desc="After checking why the worker ended without finishing (see the last output), record retry and run boss resume to retry the paused phase." ;;
     snapshot_error) retry_desc="After fixing the working-tree snapshot error, record retry and run boss resume to retry the paused phase." ;;
     archive_failed) retry_desc="After fixing the archive error, record retry and run boss resume to retry the archive phase." ;;
     artifacts_missing) retry_desc="After creating or updating the missing change artifacts, record retry and run boss resume to retry the paused phase." ;;
@@ -5453,6 +5861,54 @@ dirty_unowned_paths_json() {
     | map(.key)'
 }
 
+# late_files_adopt <project> -- files a worker wrote after its turn was
+# recorded as ended belong to it, as long as no other worker has started:
+# they lie in the window of the turn and are the change's own artifacts or
+# are named in the session record. They are recorded as owned and do not stop
+# the run as foreign changes; any other path stays foreign.
+late_files_adopt() {
+  local project="$1" state turn change snapshot paths files session req out owned fps
+  [ -f "$(state_file_for "$project")" ] || return 0
+  state="$(state_read_json "$project")"
+  turn="$(jq -c '.active.last_turn // empty' <<<"$state" 2>/dev/null || true)"
+  [ -n "$turn" ] && [ "$turn" != "null" ] || return 0
+  change="$(jq -r '.change // ""' <<<"$turn")"
+  snapshot="$(worker_dirty_snapshot_json "$project")"
+  jq -e '.ok == true' <<<"$snapshot" >/dev/null 2>&1 || return 0
+  paths="$(dirty_unowned_paths_json "$project" 2>/dev/null)"
+  jq -e 'type == "array" and length > 0' <<<"$paths" >/dev/null 2>&1 || return 0
+  files="$(python3 - "$project" "$paths" <<'PYLATE'
+import json, os, sys
+project, paths = sys.argv[1], json.loads(sys.argv[2])
+out = []
+for path in paths:
+    try:
+        out.append({"path": path, "mtime_ms": int(os.stat(os.path.join(project, path)).st_mtime * 1000)})
+    except OSError:
+        out.append({"path": path, "mtime_ms": 0})
+print(json.dumps(out))
+PYLATE
+)"
+  session=""
+  case "$(jq -r '.kind' <<<"$turn")" in
+    claude|codex)
+      session="$(python3 "$(boss_turn_py)" read "$(jq -r '.kind' <<<"$turn")" "$(jq -r '.session_id' <<<"$turn")" --since-ms "$(jq -r '(.started_ms - 2000) | if . < 0 then 0 else . end' <<<"$turn")" </dev/null 2>/dev/null | jq -c '.files // []' 2>/dev/null || printf '[]')"
+      ;;
+  esac
+  [ -n "$session" ] || session='[]'
+  req="$(jq -nc --argjson f "$files" --argjson t "$turn" --argjson s "$session" --arg p "$project" \
+    '{project: $p, files: $f, turn: {change: $t.change, started_ms: ($t.started_ms - 2000), next_start_ms: null, session_files: $s, operator_paths: []}}')"
+  out="$(python3 "$(boss_turn_py)" late-files <<<"$req" 2>/dev/null || true)"
+  owned="$(jq -c '[.owned[]?.path]' <<<"$out" 2>/dev/null || printf '[]')"
+  [ "$owned" != "[]" ] && [ -n "$owned" ] || return 0
+  fps="$(jq -c --argjson o "$owned" '.paths | with_entries(select(.key as $k | $o | index($k)))' <<<"$snapshot")"
+  state_update "$project" '
+    .active.owned_paths = ((.active.owned_paths // []) + $o | unique)
+    | .active.owned_fingerprints = ((.active.owned_fingerprints // {}) + $fp)
+    | .updated_at = $at' --argjson o "$owned" --argjson fp "$fps" --arg at "$(now_iso)" 2>/dev/null || true
+  journal_append "$project" "late files of the $change worker adopted as its own: $(jq -r 'join(", ")' <<<"$owned")"
+}
+
 # dirty_guard_result_json <project> -- typed guard result: clean, dirty with
 # paths, or error with a snapshot diagnostic.
 dirty_guard_result_json() {
@@ -5496,6 +5952,7 @@ state_begin_worker_turn() {
   fi
   state_update "$project" '
     .active = ((.active // {}) + {
+      turn_started_ms: $ms, last_turn: null,
       turn_baseline: {
         dirty: $dirty,
         owned: (.active.owned_paths // []),
@@ -5504,7 +5961,7 @@ state_begin_worker_turn() {
     })
     | .prompt_failure = null
     | .updated_at = $at
-  ' --argjson dirty "$(printf '%s' "$snapshot" | jq -c '.paths // {}')" --arg at "$(now_iso)" 2>/dev/null || true
+  ' --argjson dirty "$(printf '%s' "$snapshot" | jq -c '.paths // {}')" --argjson ms "$(now_ms)" --arg at "$(now_iso)" 2>/dev/null || true
 }
 
 # state_finish_worker_turn <project> -- attribute only paths changed during the
@@ -5562,8 +6019,14 @@ state_finish_worker_turn() {
     | .active = ((.active // {}) + {
         owned_paths: $owned,
         owned_fingerprints: $ownedfp,
-        turn_baseline: null
+        turn_baseline: null,
+        last_turn: {
+          started_ms: (.active.turn_started_ms // 0), ended_ms: $ms,
+          change: (.active.change // .active_change // ""),
+          kind: (.workers[(.worker_turn.role // "")].kind // ""),
+          session_id: (.workers[(.worker_turn.role // "")].session_id // "")
+        }
       })
     | .updated_at = $at
-  ' --argjson b "$baseline" --argjson c "$current_paths" --arg at "$(now_iso)" 2>/dev/null || true
+  ' --argjson b "$baseline" --argjson c "$current_paths" --argjson ms "$(now_ms)" --arg at "$(now_iso)" 2>/dev/null || true
 }

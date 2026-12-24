@@ -1,0 +1,3 @@
+{"timestamp": "2026-12-23T23:13:48.000Z", "type": "event_msg", "payload": {"type": "task_started", "started_at": 1798035348}}
+{"timestamp": "2026-12-23T23:13:59.000Z", "type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted", "duration_ms": 11197}}
+{"timestamp": "2026-12-23T23:13:59.000Z", "type": "event_msg", "payload": {"type": "thread_settings_applied"}}

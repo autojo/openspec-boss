@@ -1,0 +1,24 @@
+[
+ {
+  "id": "msg_b2",
+  "time": {
+   "created": 1798066002000
+  },
+  "type": "assistant",
+  "content": [
+   {
+    "type": "text",
+    "text": "Running the tests."
+   }
+  ]
+ },
+ {
+  "id": "msg_b1",
+  "time": {
+   "created": 1798066000000
+  },
+  "text": "apply the change",
+  "files": [],
+  "type": "user"
+ }
+]

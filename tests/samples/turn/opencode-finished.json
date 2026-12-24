@@ -1,0 +1,61 @@
+[
+ {
+  "id": "msg_2a51ca415001KH8SLqUNzPCYYu",
+  "time": {
+   "created": 1798066447381
+  },
+  "type": "idle",
+  "outcome": "succeeded"
+ },
+ {
+  "id": "msg_2a51ca0e0001A0oCgdODvSOTIg",
+  "time": {
+   "created": 1798066446562,
+   "firstToken": 1798066447118,
+   "streamed": 1798066447367,
+   "completed": 1798066447377
+  },
+  "type": "assistant",
+  "agent": "build",
+  "model": {
+   "id": "deepseek-flash",
+   "providerID": "deepseek",
+   "variant": "default"
+  },
+  "content": [
+   {
+    "type": "reasoning",
+    "text": "(reasoning omitted)",
+    "time": {
+     "created": 1798066447119,
+     "completed": 1798066447364
+    }
+   },
+   {
+    "type": "text",
+    "text": "done"
+   }
+  ],
+  "finish": "stop",
+  "rawFinish": "stop",
+  "cost": 9.402e-05,
+  "tokens": {
+   "input": 254,
+   "output": 2,
+   "reasoning": 40,
+   "cache": {
+    "read": 10240,
+    "write": 0
+   }
+  }
+ },
+ {
+  "id": "msg_2a51ca0ca001T974fTb5YxLbF4",
+  "time": {
+   "created": 1798066446551
+  },
+  "text": "Do not use tools. Reply with the single word: done",
+  "files": [],
+  "type": "user"
+ }
+]
