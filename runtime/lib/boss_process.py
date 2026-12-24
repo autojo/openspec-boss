@@ -13,6 +13,8 @@ import tempfile
 import time
 import uuid
 
+import boss_slots
+
 
 POLL = 0.1
 ACTIVE_TEST_STATES = {"waiting_suite_lock", "running", "stopping", "recovery_required"}
@@ -108,6 +110,7 @@ def run_test(project, change, command, timeout, log_path, lock_path, lock_wait, 
         return status, code
 
     suite_lock = None
+    settled_clean = True
     descriptors = []
     try:
         os.fstat(8)
@@ -117,33 +120,19 @@ def run_test(project, change, command, timeout, log_path, lock_path, lock_wait, 
         descriptors.append(8)
     try:
         if lock_path:
-            lock_path = Path(lock_path)
-            lock_path.parent.mkdir(parents=True, exist_ok=True)
-            suite_lock = lock_path.open("a+")
-            deadline = time.monotonic() + lock_wait
-            waiting = False
-            while not cancelled():
-                try:
-                    fcntl.flock(suite_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if not waiting:
-                        suite_lock.seek(0)
-                        try:
-                            holder = json.load(suite_lock)
-                        except ValueError:
-                            holder = None
-                        publish("waiting_suite_lock", holder=holder, lock_wait_started_at=timestamp())
-                        waiting = True
-                    if time.monotonic() >= deadline:
-                        return finish("suite_busy", 1)
-                    time.sleep(POLL)
-            if not cancelled():
-                suite_lock.seek(0)
-                suite_lock.truncate()
-                json.dump({"pid": os.getpid(), "project": str(project), "change": change,
-                           "command": command, "started": timestamp()}, suite_lock)
-                suite_lock.flush()
+            # A slot of the "test" type (boss_slots.py); the first one is the
+            # old suite lock file, so an older runtime still excludes this run.
+            def waiting(holders):
+                publish("waiting_suite_lock", holder=(holders[0]["holder"] if holders else None),
+                        lock_wait_started_at=timestamp())
+
+            suite_lock = boss_slots.acquire(
+                "test", wait=lock_wait if lock_wait > 0 else 0,
+                meta={"pid": os.getpid(), "project": str(project), "change": change,
+                      "command": command, "started": timestamp()},
+                on_wait=waiting, cancelled=cancelled)
+            if suite_lock is None and not cancelled():
+                return finish("suite_busy", 1)
 
         if cancelled():
             return finish("interrupted", 130)
@@ -178,11 +167,13 @@ def run_test(project, change, command, timeout, log_path, lock_path, lock_wait, 
                 finally:
                     settled = settle_group(child)
                 if not settled:
+                    settled_clean = False
                     return finish("recovery_required", 1)
                 return finish(status, code)
     finally:
         if suite_lock is not None:
-            suite_lock.close()
+            # A group that could not be settled keeps its lease of the slot.
+            suite_lock.release(clear=settled_clean)
 
 
 def reconcile_test(path):

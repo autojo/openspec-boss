@@ -35,6 +35,15 @@ HOMEDIR="$TMP/home"
 STATE="$TMP/host-state"
 mkdir -p "$BIN" "$HOMEDIR" "$STATE"
 export HOME="$HOMEDIR"
+# Every machine path (limits file, slots, state) lives below the test directory,
+# whatever the outer environment says; a case never reaches the real home.
+unset BOSS_STATE_DIR
+export XDG_CONFIG_HOME="$HOMEDIR/.config" XDG_STATE_HOME="$HOMEDIR/.local/state"
+export BOSS_MACHINE_FILE="$XDG_CONFIG_HOME/openspec-boss/machine.toml"
+case "$HOME:$XDG_CONFIG_HOME:$XDG_STATE_HOME:$STATE" in
+  "$TMP"/*:"$TMP"/*:"$TMP"/*:"$TMP"/*) ;;
+  *) printf 'tests/lib.sh: test paths leave the test directory\n' >&2; exit 2 ;;
+esac
 PASS=0
 FAIL=0
 

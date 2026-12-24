@@ -316,6 +316,9 @@ cmd_dispatch() {
   worker_wait_sid="$(worker_opencode_session_id "$worker")"
   local prompt_start_ms prompt_rc=0 wait_rc=0 session_source
   prompt_start_ms="$(now_ms)"
+  # A one-shot dispatch that does not wait leaves the worker running after this
+  # command ends, so no slot can follow the turn; it takes none (see README).
+  [ "$no_wait" -eq 1 ] || worker_slot_enter "$project" || exit 9
   state_begin_worker_turn "$project"
   send_prompt "$(printf '%s' "$worker" | jq -r '.agent')" "$prompt" "$kind" "$project" "$worker_wait_sid" "$prompt_start_ms" \
     "$runner" "$project" apply "$worker_session" "$worker_started" || prompt_rc=$?
@@ -517,6 +520,7 @@ run_exploration() {
   plan_runner_source="$(runner_source_for "$project" plan "$plan_runner_name" "$change")"
   journal_append "$project" "exploration started for $change (plan worker $(printf '%s' "$worker" | jq -r '.agent'), runner $plan_runner_name, source $plan_runner_source, step $step)"
   prompt_start_ms="$(now_ms)"
+  worker_slot_enter "$project" || return 9
   state_begin_worker_turn "$project"
   send_prompt "$(printf '%s' "$worker" | jq -r '.agent')" "$prompt" "$kind" "$project" "$worker_wait_sid" "$prompt_start_ms" \
     "$runner" "$project" plan "$worker_session" "$worker_started" || prompt_rc=$?
@@ -588,6 +592,7 @@ plan_ahead_worker_store() {
 
 plan_ahead_close_worker() {
   local project="$1" tab
+  plan_ahead_slot_release
   tab="$(state_read_json "$project" | jq -r '.plan_ahead.worker.tab_id // empty')"
   [ -z "$tab" ] || close_tab "$tab"
   state_update "$project" 'if .plan_ahead != null then .plan_ahead.worker = null else . end' 2>/dev/null || true
@@ -610,6 +615,7 @@ plan_ahead_candidate() {
 
 plan_ahead_fail() {
   local project="$1" change="$2" reason="$3"
+  plan_ahead_slot_release
   plan_ahead_update "$project" '.status = "failed" | .reason = $r' --arg r "$reason" || true
   journal_append "$project" "planning ahead for $change stopped: $reason; it will be planned when its turn comes"
 }
@@ -618,6 +624,7 @@ plan_ahead_fail() {
 # turn runs while the loop goes on.
 plan_ahead_send() {
   local project="$1" change="$2" step="$3" runner kind prompt agent worker sid started session sent_ms handover="" skill answered
+  plan_ahead_slot_take "$project" "$change" || { plan_ahead_slot_busy "$project" "$change" "$step"; return 1; }
   runner="$(resolve_role_runner "$project" plan "" "$change" 2>/dev/null)" || { plan_ahead_fail "$project" "$change" "no plan runner"; return 1; }
   kind="$(printf '%s' "$runner" | jq -r '.kind')"
   plan_ahead_worker_load "$project"
@@ -687,6 +694,7 @@ plan_ahead_collect() {
   worker_turn_note "$project" "$change" "$(plan_turn_what "$step")" plan
   wait_worker_settle "$agent" "" "$kind" "$sid" "$sent_ms" "$project" || wait_rc=$?
   state_update "$project" '.worker_turn = null' 2>/dev/null || true
+  plan_ahead_slot_release
   if [ "$wait_rc" -ne 0 ]; then
     plan_ahead_worker_store "$project"
     plan_ahead_fail "$project" "$change" "the $step turn did not finish cleanly (outcome ${BOSS_TURN_OUTCOME:-unknown})"
@@ -785,9 +793,10 @@ plan_ahead_advance() {
         plan_ahead_send "$project" "$change" propose || true
       fi
       ;;
+    waiting_slot) plan_ahead_send "$project" "$change" "$(plan_ahead_get "$project" step)" || true ;;
   esac
   status="$(plan_ahead_get "$project" status)"
-  case "$status" in sent|questions) return 0 ;; esac
+  case "$status" in sent|questions|waiting_slot) return 0 ;; esac
   next="$(plan_ahead_candidate "$project" "$active")"
   [ -n "$next" ] || return 0
   change="$(plan_ahead_get "$project" change)"
@@ -894,6 +903,7 @@ run_apply_prompt() {
   apply_runner_source="$(runner_source_for "$project" apply "$apply_runner_name" "$change" "$explicit_runner")"
   journal_append "$project" "apply worker $(printf '%s' "$worker" | jq -r '.agent') started for $change (apply runner $apply_runner_name, source $apply_runner_source, kind $kind)"
   prompt_start_ms="$(now_ms)"
+  worker_slot_enter "$project" || return 9
   state_begin_worker_turn "$project"
   send_prompt "$(printf '%s' "$worker" | jq -r '.agent')" "$prompt" "$kind" "$project" "$worker_wait_sid" "$prompt_start_ms" \
     "$runner" "$project" apply "$worker_session" "$worker_started" || prompt_rc=$?

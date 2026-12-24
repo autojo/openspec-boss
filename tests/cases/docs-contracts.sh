@@ -192,4 +192,22 @@ check_contains "docs: readme levels" "### Levels, grading and escalation" "$read
 check_contains "docs: readme never uses /effort" "\`/effort\` and \`/model\` are never used" "$readme_esc"
 check_contains "docs: readme default review rounds" "| \`max_review_rounds\` | \`10\` |" "$readme_esc"
 
+# 40. Machine limits are documented for the operator and the chat session.
+check_contains "machine docs: README section" "## Machine limits and slots" "$(cat "$ROOT/README.md")"
+check_contains "machine docs: README command" "boss machine set <workers|changes_per_project|test_runs> <n>" "$(cat "$ROOT/README.md")"
+check_contains "machine docs: README defaults" "| \`workers\` | worker turns running at the same time, all projects together | 2 | 4 |" "$(cat "$ROOT/README.md")"
+check_contains "machine docs: README machine file" ".config/openspec-boss/machine.toml" "$(cat "$ROOT/README.md")"
+check_contains "machine docs: README lowering" "Lowering it never stops running" "$(cat "$ROOT/README.md")"
+check_contains "machine docs: README turn only" "during one turn only" "$(cat "$ROOT/README.md")"
+check_contains "machine docs: skill command" "boss machine set <limit> <n>" "$(cat "$ROOT/boss/SKILL.md")"
+check_contains "machine docs: skill defaults" "2 workers, 1 change per project and 1 test run" "$(cat "$ROOT/boss/SKILL.md")"
+check_contains "machine docs: skill wait is no standstill" "waiting_slot" "$(cat "$ROOT/boss/SKILL.md")"
+check_eq "machine docs: wrapper files" "present" \
+  "$([ -f "$ROOT/commands/opencode/boss-machine.md" ] && [ -f "$ROOT/commands/claude/boss/machine.md" ] && echo present || echo absent)"
+check_contains "machine docs: wrapper text" "boss machine" "$(cat "$ROOT/commands/opencode/boss-machine.md")"
+check_contains "machine docs: installer ships the slot module" "boss_slots.py" "$(cat "$ROOT/install.sh")"
+check_contains "machine docs: installer ships the machine module" "boss-machine.sh" "$(cat "$ROOT/install.sh")"
+check_contains "machine docs: CI compiles the slot module" "runtime/lib/boss_slots.py" "$(cat "$ROOT/.github/workflows/ci.yml")"
+check_contains "machine docs: usage" "boss machine set" "$(run_boss_fail --help 2>&1 || true)"
+
 finish_case

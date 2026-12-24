@@ -550,6 +550,13 @@ pause_worker_turn_failure() {
       result="$(jq -nc --arg change "$change" --arg phase "$phase" --arg status "$status" --arg what "$what" --arg at "$(now_iso)" --arg reason "$reason" --argjson cause "$cause" \
         '{status: $status, change: $change, phase: $phase, operation: $what, reason: $reason, cause: $cause, at: $at}')"
       ;;
+    9)
+      # A stop ended the wait for a worker slot; pause_change honours it below.
+      status="stopped"
+      reason="because a stop was requested while the $what turn waited for a worker slot; no prompt was sent"
+      result="$(jq -nc --arg change "$change" --arg phase "$phase" --arg what "$what" --arg at "$(now_iso)" \
+        '{status: "stopped", reason: "operator_stop", change: $change, phase: $phase, operation: $what, at: $at}')"
+      ;;
     4)
       status="model_mismatch"
       model_json="$(state_read_json "$project" | jq -c '.model // {}' 2>/dev/null || printf '{}')"

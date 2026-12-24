@@ -828,6 +828,8 @@ boss plan start <scope> [--project <path>] [--runner <name>] [--prompt <text>] [
 boss review [start] <change> [--project <path>] [--runner <name>] [--json]
 boss test [<change>] [--project <path>] [--json]
 boss run-locked [--project <path>] [--json] -- <command...>
+boss machine [--json]
+boss machine set <workers|changes_per_project|test_runs> <n> [...] [--json]
 boss doctor [--project <path>] [--json] [--fix]
 boss model list [--project <path>] [--json]
 boss model check <runner> [--project <path>] [--json]
@@ -996,6 +998,58 @@ full configured suite to the test gate and allow focused diagnostics only.
 The suite lock is on by default and remains operator-owned: `[tests]
 suite_lock = false` or `BOSS_SUITE_LOCK=off` disables it, and the runtime
 never rewrites that setting.
+
+## Machine limits and slots
+
+All projects on one machine share three limits, so that a small machine stays
+usable while a large one is used better:
+
+| Limit | Meaning | Default | MacBook (suggested) |
+| --- | --- | --- | --- |
+| `workers` | worker turns running at the same time, all projects together | 2 | 4 |
+| `changes_per_project` | active changes of one project | 1 | 2 |
+| `test_runs` | full test runs at the same time | 1 | 1 |
+
+The defaults apply without any file. They are estimates for a 4 core machine;
+the suggested MacBook values need a trial in practice and are not applied
+automatically. The limits live in the operator-owned file
+`~/.config/openspec-boss/machine.toml` (`XDG_CONFIG_HOME` is honoured):
+
+```toml
+workers = 4
+changes_per_project = 2
+test_runs = 1
+```
+
+Every key is optional and a positive integer. The file may hold nothing else:
+runners, roles and models belong in the project `boss.toml` and make the machine
+file invalid. An invalid file (zero, text, an unknown key, a TOML error) never
+stops a run: the default limits apply, and `boss doctor` and `boss status` name
+the error. `boss machine` shows the limits, where they come from and the usage;
+`boss machine set workers 3` (also `workers=3`) is the only command that writes
+the file, keeps the operator's other lines and refuses to touch an invalid file.
+A new limit applies at once to the next start. Lowering it never stops running
+work: with `workers = 1` while three workers run, all three finish their turn
+and no new one starts until fewer than one is running. In the chat, the boss
+session runs `boss machine set` when the operator asks for more or fewer
+parallel changes. `changes_per_project` is read by the loop that runs several
+changes per project; with the default of one, nothing else changes.
+
+A worker holds a worker slot during one turn only, never while it waits for an
+answer to a question. A wait for a slot ends when the operator stops the run;
+no prompt is sent and a resume repeats the step. `boss plan start` and
+`boss dispatch --no-wait` leave the worker running after the command ends, so
+they take no slot and their turns are not counted against `workers`. Planning ahead needs a slot of its own and never waits
+for one: it also leaves one slot free for the running change, so without a free
+slot planning happens later, when the change is its turn. A test run needs a test
+slot; the runtime never holds a worker slot while it waits for a test slot.
+Waits are served in order across projects, show in `boss status` (activity
+`waiting_slot`, or the existing `waiting_suite_lock` for test runs, with the
+project it waits for) and are not a standstill. The operating system frees a slot
+when its owner dies. Slots live under `~/.local/state/openspec-boss/slots/`; the
+first test slot is the old `locks/suite.lock` file, so a runtime that still
+uses that lock excludes new test runs while the limit is one. Update all
+runtimes on a machine together before raising `test_runs`.
 
 ## Evidence and reporting
 

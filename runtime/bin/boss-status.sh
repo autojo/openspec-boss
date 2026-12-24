@@ -5,7 +5,8 @@
 status_build_json() {
   local project="$1" cfg state queue goal journal_file journal_text journal_tail active_change next_change derived quota_json limits_json
   local effective_limits_json budget_overrides_json supervisor_json test_json="null" state_dir supervisor_mode view="null"
-  local events_json chat_json
+  local events_json chat_json machine_json
+  machine_json="$(machine_status_for "$project")"
   cfg="$(config_json "$project")" || return 1
   limits_json="$(config_limits_json "$project" "$cfg")" || return 1
   state="$(state_read_json "$project")"
@@ -55,7 +56,7 @@ status_build_json() {
     --argjson limits "$limits_json" --argjson effective_limits "$effective_limits_json" \
     --argjson budget_overrides "$budget_overrides_json" \
     --argjson supervisor "$supervisor_json" --argjson view "$view" --argjson test "$test_json" \
-    --argjson events "$events_json" --argjson chat "$chat_json" \
+    --argjson events "$events_json" --argjson chat "$chat_json" --argjson machine "$machine_json" \
     --argjson now "$(date +%s)" '
     def resolve_role($role; $change; $explicit):
       if ($explicit // "") != "" then {runner: $explicit, source: "cli"}
@@ -111,6 +112,7 @@ status_build_json() {
        elif $test_now != null then
          if $test_now.status == "running" then "tests_running" else $test_now.status end
        elif $s.pending_request != null then "waiting_request"
+       elif (($machine.waiting // []) | length) > 0 then "waiting_slot"
        elif ($quota.waiting_quota // false) then "waiting_quota"
        elif $supervisor.status == "backoff" then "backoff"
        elif ($lock_held or $supervisor.live) and $phase != null then $phase
@@ -126,6 +128,7 @@ status_build_json() {
         phase: $phase,
         branch: $branch,
         activity: $activity,
+        machine: $machine,
         current_test: $test_now,
         queue_run: (if $supervisor.mode == "queue" then
           {id: $supervisor.run_id, archived_count:
@@ -318,6 +321,9 @@ cmd_status() {
     (.parked[]? | "parked: \(.change) at phase \(.phase // "-") on \(.branch // "-")"),
     "phase: \(.phase // "-")",
     "branch: \(.branch // "-")",
+    (.machine.limits as $ml | .machine.waiting[]? | select(.type != "test")
+      | "waiting for a \(.type) slot (limit \(if .type == "worker" then $ml.workers else "?" end), waiting since \(.since // "?"); not a standstill)"),
+    (if (.machine.error // null) != null then "machine limits: \(.machine.error.message); the default limits apply" else empty end),
     (if .current_test.status == "waiting_suite_lock" then
        "test: waiting for suite lock (owner \(.current_test.holder.project // "unknown"), pid \(.current_test.holder.pid // "unknown"))"
      elif .current_test != null then

@@ -141,9 +141,11 @@ review_worker_turn() {
   review_runner_source="$(runner_source_for "$project" review "$review_runner_name" "$change" "$explicit_runner")"
   journal_append "$project" "review round for $change at $sha started (reviewer $review_runner_name, source $review_runner_source)"
   prompt_start_ms="$(now_ms)"
+  worker_slot_enter "$project" || return 9
   send_prompt "$(printf '%s' "$worker" | jq -r '.agent')" "$prompt" "$kind" "$project" "$worker_wait_sid" "$prompt_start_ms" \
     "$runner" "$project" review "$worker_session" "$worker_started" || prompt_rc=$?
   if [ "$prompt_rc" -ne 0 ]; then
+    worker_slot_leave
     return "$prompt_rc"
   fi
   if [ -n "${BOSS_LAST_PROMPT_SENT_MS:-}" ]; then prompt_start_ms="$BOSS_LAST_PROMPT_SENT_MS"; fi
@@ -152,6 +154,7 @@ review_worker_turn() {
     worker_wait_sid="$(worker_opencode_session_id "$worker")"
   fi
   wait_worker_settle "$(printf '%s' "$worker" | jq -r '.agent')" "" "$kind" "$worker_wait_sid" "$prompt_start_ms" "$project" || wait_rc=$?
+  worker_slot_leave
   if [ "$wait_rc" -ne 0 ]; then return "$(worker_turn_rc_map "$wait_rc")"; fi
   session_id="$worker_session"
   session_source="herdr"

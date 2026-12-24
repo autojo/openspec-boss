@@ -364,6 +364,13 @@ For the active change the runtime runs:
    failing, timed-out or zero-test/unnamed-count result goes back to the
    applying worker with the log or failure summary and is never archived.
    `suite_lock` stays operator-owned; never edit `boss.toml` to change it.
+   Limits for all projects on the machine (`workers`, `changes_per_project`,
+   `test_runs`) are shown with `boss machine` and changed with
+   `boss machine set <limit> <n>`; use it when the operator asks for more or
+   fewer parallel changes, never edit `~/.config/openspec-boss/machine.toml`
+   by hand. Defaults are 2 workers, 1 change per project and 1 test run. A
+   wait for a free slot (`waiting_slot` in `boss status`) is not a standstill;
+   do not answer it as one.
 4. **Commit and optional review** — commit the tested work; the passing gate
    result is bound to the new commit SHA as `tested_sha` (with `tested_at`) in
    `last_test` and its active mirror. If `boss.toml` configures a review

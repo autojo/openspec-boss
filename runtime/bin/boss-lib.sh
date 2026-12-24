@@ -3346,6 +3346,7 @@ worker_turn_rc_die() {
   local rc="$1" what="$2"
   case "$rc" in
     2) die_json "worker_settle_unavailable" "$what could not be bound to a readable worker record; the turn may still be running" "$BOSS_TURN_DETAIL" ;;
+    9) die_json "stopped" "$what was not started: a stop was requested while it waited for a worker slot" ;;
     5) die_json "limit_reached" "$what stopped because its usage limit was reached" \
          "$(jq -nc --argjson l "${BOSS_TURN_LIMIT_JSON:-null}" '{limit: $l}')" ;;
     6) die_json "dialog_open" "$what shows a dialog that needs input" "$BOSS_TURN_DETAIL" ;;
@@ -5647,53 +5648,59 @@ suite_lock_enabled_for() {
 
 suite_lock_path() { printf '%s/suite.lock\n' "$BOSS_LOCKS_DIR"; }
 
+# The suite lock is the first slot of the "test" type (boss-machine.sh): the
+# same file as before, so a runtime that still locks it directly excludes this
+# one, and with a limit above one more test runs may start next to each other.
 suite_lock_acquire() {
-  local project="$1" change="$2" command="$3" timeout="${4:-$BOSS_SUITE_LOCK_TIMEOUT_S}" sha="${5:-}" lock meta
+  local project="$1" change="$2" command="$3" timeout="${4:-$BOSS_SUITE_LOCK_TIMEOUT_S}" sha="${5:-}" rc=0
   BOSS_SUITE_LOCK_HELD=0
   suite_lock_enabled_for "$project" || return 0
-  command -v flock >/dev/null 2>&1 || die_json "suite_lock_unavailable" "the suite lock is enabled but 'flock' is not on PATH; install flock or set BOSS_SUITE_LOCK=off"
   case "$timeout" in ''|*[!0-9]*) die_json "invalid_suite_lock_timeout" "suite lock timeout must be a non-negative integer" ;; esac
-  mkdir -p "$BOSS_LOCKS_DIR" 2>/dev/null || die_json "suite_lock_unavailable" "cannot create suite lock directory $BOSS_LOCKS_DIR"
-  lock="$(suite_lock_path)"
-  exec 9<>"$lock" || die_json "suite_lock_unavailable" "cannot open suite lock $lock"
-  if ! flock -n 9 2>/dev/null; then
-    printf 'waiting for suite lock held by %s\n' "$(jq -r '"project=\(.project // "-") change=\(.change // "-") pid=\(.pid // "-") command=\(.command // "-")"' "$lock" 2>/dev/null || printf 'unknown holder')" >&2
-    if ! flock -w "$timeout" 9 2>/dev/null; then
-      exec 9>&- || true
-      die_json "suite_busy" "suite lock wait timed out after ${timeout}s"
-    fi
-  fi
   [ -n "$sha" ] || sha="$(git -C "$project" rev-parse HEAD 2>/dev/null || true)"
-  meta="$(jq -nc --argjson pid "$$" --arg project "$project" --arg change "$change" \
-    --arg command "$command" --arg sha "$sha" --arg started "$(now_iso)" \
-    '{pid: $pid, project: $project, change: (if $change == "" then null else $change end),
-      command: $command, sha: (if $sha == "" then null else $sha end), started_at: $started}')"
-  printf '%s\n' "$meta" >"$lock" 2>/dev/null || true
-  BOSS_SUITE_LOCK_HELD=1
+  mkdir -p "$BOSS_LOCKS_DIR" 2>/dev/null || die_json "suite_lock_unavailable" "cannot create suite lock directory $BOSS_LOCKS_DIR"
+  python3 "$(boss_slots_py)" hold --type test --project "$project" --change "$change" --label suite \
+    --command "$command" --sha "$sha" --wait "$timeout" --owner-pid "${BASHPID:-$$}" \
+    --ready "$BOSS_LOCKS_DIR/.ready.$$" >/dev/null 8>&- 9>&- &
+  BOSS_SUITE_HOLDER_PID=$!
+  while [ ! -s "$BOSS_LOCKS_DIR/.ready.$$" ]; do
+    kill -0 "$BOSS_SUITE_HOLDER_PID" 2>/dev/null || break
+    sleep 0.05 2>/dev/null || sleep 1
+  done
+  case "$(jq -r '.status // empty' "$BOSS_LOCKS_DIR/.ready.$$" 2>/dev/null || true)" in
+    acquired) rm -f "$BOSS_LOCKS_DIR/.ready.$$"; BOSS_SUITE_LOCK_HELD=1; return 0 ;;
+    busy) rc=1 ;;
+    *) rc=2 ;;
+  esac
+  rm -f "$BOSS_LOCKS_DIR/.ready.$$"
+  wait "$BOSS_SUITE_HOLDER_PID" 2>/dev/null || true
+  if [ "$rc" -eq 1 ]; then die_json "suite_busy" "suite lock wait timed out after ${timeout}s"; fi
+  die_json "suite_lock_unavailable" "cannot take the suite lock in $BOSS_LOCKS_DIR"
 }
 
 suite_lock_release() {
-  local lock
+  local i=0
   if [ "${BOSS_SUITE_LOCK_HELD:-0}" != "1" ]; then
     return 0
   fi
-  lock="$(suite_lock_path)"
-  : >"$lock" 2>/dev/null || true
-  exec 9>&- || true
+  kill -TERM "$BOSS_SUITE_HOLDER_PID" 2>/dev/null || true
+  wait "$BOSS_SUITE_HOLDER_PID" 2>/dev/null || true
+  while kill -0 "$BOSS_SUITE_HOLDER_PID" 2>/dev/null && [ "$i" -lt 50 ]; do
+    i=$((i + 1)); sleep 0.1 2>/dev/null || sleep 1
+  done
   BOSS_SUITE_LOCK_HELD=0
 }
 
 suite_lock_state_json() {
-  local lock held=false holder='null'
-  lock="$(suite_lock_path)"
-  if suite_lock_enabled_for "" && [ -f "$lock" ]; then
-    if command -v flock >/dev/null 2>&1 && ! flock -n "$lock" -c : >/dev/null 2>&1; then
+  local held=false holder='null' enabled=false out
+  suite_lock_enabled_for "" && enabled=true
+  if [ "$enabled" = "true" ]; then
+    out="$(python3 "$(boss_slots_py)" status 2>/dev/null | jq -c '.slots.test.held // []' 2>/dev/null || true)"
+    if [ -n "$out" ] && [ "$out" != "[]" ]; then
       held=true
-      holder="$(jq -c '.' "$lock" 2>/dev/null || printf null)"
+      holder="$(jq -c '.[0].holder // null' <<<"$out" 2>/dev/null || printf null)"
     fi
   fi
-  jq -nc --argjson enabled "$(suite_lock_enabled_for "" && printf true || printf false)" \
-    --argjson held "$held" --argjson holder "$holder" \
+  jq -nc --argjson enabled "$enabled" --argjson held "$held" --argjson holder "$holder" \
     '{enabled: $enabled, held: $held, holder: $holder}'
 }
 
@@ -5845,8 +5852,6 @@ test_gate_execute() {
   lock_wait="${BOSS_SUITE_LOCK_TIMEOUT_S:-3600}"
   if [ "$managed" = "managed" ]; then
     if [ "$lock_enabled" = "true" ]; then
-      command -v flock >/dev/null 2>&1 ||
-        die_json "suite_lock_unavailable" "the suite lock is enabled but 'flock' is not on PATH; install flock or set BOSS_SUITE_LOCK=off"
       case "$lock_wait" in ''|*[!0-9]*) die_json "invalid_suite_lock_timeout" "suite lock timeout must be a non-negative integer" ;; esac
       lock_path="$(suite_lock_path)"
     else
@@ -6234,6 +6239,7 @@ state_begin_worker_turn() {
 # current snapshot.
 state_finish_worker_turn() {
   local project="$1" baseline current current_paths
+  worker_slot_leave
   [ -f "$(state_file_for "$project")" ] || return 0
   baseline="$(state_read_json "$project" | jq -c '.active.turn_baseline // empty' 2>/dev/null || true)"
   [ -n "$baseline" ] && [ "$baseline" != "null" ] || return 0
@@ -6292,3 +6298,7 @@ state_finish_worker_turn() {
     | .updated_at = $at
   ' --argjson b "$baseline" --argjson c "$current_paths" --argjson ms "$(now_ms)" --arg at "$(now_iso)" 2>/dev/null || true
 }
+
+# Machine limits and slots (worker turns, test runs); used by the modules above.
+# shellcheck source=./boss-machine.sh
+. "$(dirname "${BASH_SOURCE[0]}")/boss-machine.sh"

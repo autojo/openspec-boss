@@ -25,7 +25,7 @@ jobs:
           done
 
       - name: Python syntax
-        run: python3 -m py_compile runtime/lib/boss_model.py runtime/lib/boss_state.py runtime/lib/boss_turn.py runtime/lib/boss_escalation.py
+        run: python3 -m py_compile runtime/lib/boss_model.py runtime/lib/boss_state.py runtime/lib/boss_turn.py runtime/lib/boss_escalation.py runtime/lib/boss_slots.py runtime/lib/boss_process.py
 
       - name: shellcheck
         run: shellcheck -S warning runtime/bin/* scripts/*.sh install.sh tests/run.sh tests/lib.sh tests/cases/*.sh
@@ -55,7 +55,7 @@ jobs:
           - name: shard-2
             cases: "operator-requests planning quota-gating surfaces-archive worker-resilience workers-models"
           - name: shard-3
-            cases: "codex-guard opencode-history opencode-model-pin opencode-runtime release-limits supervisor"
+            cases: "codex-guard machine-limits machine-slots opencode-history opencode-model-pin opencode-runtime release-limits supervisor"
           - name: shard-4
             cases: "config-status dirty-guards escalation lifecycle opencode-settlement queue-overrides quota-core worker-questions"
     steps:

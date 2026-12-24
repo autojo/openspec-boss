@@ -82,6 +82,8 @@ Usage:
   boss review [start] <change> [--project <path>] [--runner <name>] [--json]
   boss test [<change>] [--project <path>] [--json]
   boss run-locked [--project <path>] [--json] -- <command...>
+  boss machine [--json]
+  boss machine set <workers|changes_per_project|test_runs> <n> [...] [--json]
   boss doctor [--project <path>] [--json] [--fix]
   boss model list [--project <path>] [--json]
   boss model check <runner> [--project <path>] [--json]
@@ -307,6 +309,7 @@ main() {
     review) shift; cmd_review "$@" ;;
     test) shift; cmd_test "$@" ;;
     run-locked) shift; cmd_run_locked "$@" ;;
+    machine) shift; cmd_machine "$@" ;;
     doctor) shift; cmd_doctor "$@" ;;
     model) shift; cmd_model "$@" ;;
     skills) shift; cmd_skills "$@" ;;

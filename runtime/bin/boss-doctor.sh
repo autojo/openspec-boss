@@ -283,6 +283,7 @@ cmd_doctor() {
   suite_json="$(suite_lock_state_json)"
   suite_desc="$(printf '%s' "$suite_json" | jq -r 'if .enabled then (if .held then "on (held)" else "on (free)" end) else "off" end' 2>/dev/null || printf unknown)"
   doctor_add suite_lock ok "$suite_desc"
+  machine_doctor_check
   if [ -w "$project" ]; then
     doctor_add write_access ok ""
   else
