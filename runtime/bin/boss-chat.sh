@@ -39,6 +39,27 @@ chat_binding_update() {
   if jq "$@" "$filter" "$file" >"$tmp" 2>/dev/null; then mv "$tmp" "$file"; else rm -f "$tmp"; return 1; fi
 }
 
+# chat_refuse_worker <project> -- a worker never acts as the boss session. Memory
+# plugins can start a turn in a new worker before its task arrives; the model
+# then took the project for its own boss run. A pane counts as a worker only
+# while Herdr shows the recorded agent name there, because pane ids are reused.
+chat_refuse_worker() {
+  local pane="${HERDR_PANE_ID:-}" home dirs dir name="" agent
+  [ -n "$pane" ] || return 0
+  home="$(project_home "$1")"
+  dirs="$home
+$(lane_names "$home" | while IFS= read -r name; do lane_project_for_change "$home" "$name"; done)"
+  while IFS= read -r dir; do
+    [ -n "$dir" ] && [ -f "$(state_file_for "$dir")" ] || continue
+    agent="$(jq -r --arg p "$pane" '[.workers[]?, .worker | select(type == "object" and .pane_id == $p) | .agent // empty][0] // empty' \
+      "$(state_file_for "$dir")" 2>/dev/null || true)"
+    [ -n "$agent" ] || continue
+    [ -n "$name" ] || name="$(herdr_raw agent get "$pane" | jq -r '.result.agent.name // empty' 2>/dev/null || true)"
+    [ "$agent" = "$name" ] || continue
+    die_json "worker_session" "this session is the worker $agent, not the boss session; do not start, attach or read the inbox here, end your turn and wait for the task"
+  done <<<"$dirs"
+}
+
 # chat_bind <project> -- bind the calling Herdr pane. A shell pane or a call
 # from outside Herdr gives a binding without push target.
 chat_bind() {
@@ -324,6 +345,7 @@ cmd_inbox() {
     esac
   done
   project="$(resolve_project "$project_name")"
+  chat_refuse_worker "$project"
   if [ "$ack" -eq 1 ]; then
     local result unknown
     [ "${#ids[@]}" -gt 0 ] || usage_error "usage: boss inbox --ack <message-id>... [--project <path>] [--json]"
@@ -441,6 +463,7 @@ cmd_start() {
   config_json "$project" >/dev/null || exit 1
   resolve_role_runner "$project" apply "" "" >/dev/null || exit 1
   git_repo_check "$project"
+  chat_refuse_worker "$project"
   chat_bind "$project" || die_json "chat_bind_failed" "cannot record the chat session for $project"
   if ! supervisor_lock_held "$project"; then
     status="started"
@@ -478,6 +501,7 @@ cmd_attach() {
     esac
   done
   project="$(resolve_project "$project_name")"
+  chat_refuse_worker "$project"
   chat_bind "$project" || die_json "chat_bind_failed" "cannot record the chat session for $project"
   binding="$(chat_binding_json "$project")"
   messages="$(inbox_py inbox-list "$project")" || die_json "inbox_read_failed" "cannot read the inbox of $project"

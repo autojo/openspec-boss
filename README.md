@@ -593,6 +593,8 @@ no second agent and stays free for conversation while workers run.
   and prints all unhandled messages and open questions.
 - Outside Herdr, or in a pane without an agent, both commands work without a
   push target: messages stay readable with `boss inbox`.
+- In a worker's pane `boss start`, `boss attach` and `boss inbox` fail with
+  `worker_session`, so a worker never takes the place of the boss session.
 
 If the bound session is closed, the current worker step finishes, no further
 phase or change starts, and one Herdr notification names the project. The loop

@@ -836,8 +836,8 @@ case "${1:-} ${2:-} ${3:-}" in
       printf '{"error":{"code":"agent_not_found","message":"no agent in pane-chat"}}\n'; exit 1
     fi
     kind="$(cat "$CHAT/kind")"
-    printf '{"result":{"agent":{"agent":"%s","pane_id":"pane-chat","workspace_id":"ws-1","tab_id":"tab-chat","agent_status":"%s","agent_session":{"agent":"%s","kind":"id","value":"%s"}}}}\n' \
-      "$kind" "$(cat "$CHAT/status" 2>/dev/null || printf idle)" "$kind" "$(cat "$CHAT/session" 2>/dev/null || printf ses-chat)"
+    printf '{"result":{"agent":{"agent":"%s","name":"%s","pane_id":"pane-chat","workspace_id":"ws-1","tab_id":"tab-chat","agent_status":"%s","agent_session":{"agent":"%s","kind":"id","value":"%s"}}}}\n' \
+      "$kind" "$(cat "$CHAT/name" 2>/dev/null || true)" "$(cat "$CHAT/status" 2>/dev/null || printf idle)" "$kind" "$(cat "$CHAT/session" 2>/dev/null || printf ses-chat)"
     exit 0
     ;;
   "notification show "*)

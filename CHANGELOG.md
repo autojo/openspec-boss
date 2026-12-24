@@ -9,6 +9,10 @@
   its own instead of failing with `agent_name_taken`.
 - A new OpenCode session may take 15 s (was 3 s) to be listed before its worker
   counts as unverifiable; a loaded small machine needs more than 3 s.
+- A worker can no longer become the boss session: `boss start`, `boss attach` and
+  `boss inbox` fail with `worker_session` in a worker's pane. A memory plugin
+  could start a turn before the task arrived; the worker then attached itself,
+  waited for messages in the background and its turn never ended.
 - `boss.toml` accepts an optional `[parallel]` table (`max_changes`, `setup`,
   `worktree_dir`); invalid values fail with `invalid_parallel_config`.
 - Parallel changes in worktrees ("lanes"): a change built beside others runs in

@@ -68,6 +68,26 @@ printf 'ses-new\n' >"$CHAT/session"
 chat_boss attach --project "$P" >/dev/null
 check_eq "attach: new session gets a new binding" "ses-new" "$(jq -r 'select(.id != "'"$bind1"'") | .session_id' "$P/.boss/chat.json")"
 
+# 4b. A worker never becomes the boss session, neither in the checkout nor in a
+# worktree. A pane id that a worker used earlier does not block a chat session.
+W="$TMP/proj-worker-chat"; make_project "$W"; mkdir -p "$W/.boss" "$TMP/worker-lane/.boss"
+worker_state='{"workers":{"apply":{"pane_id":"pane-chat","agent":"apply-c1"}}}'
+printf '%s\n' "$worker_state" >"$W/.boss/state.json"
+printf 'apply-c1\n' >"$CHAT/name"
+for sub in attach start inbox "inbox --wait" "inbox --ack msg-1"; do
+  # shellcheck disable=SC2086  # the words are separate arguments
+  out="$(chat_boss $sub --project "$W" 2>&1)" && rc=0 || rc=$?
+  check_eq "worker pane: $sub is refused" "1 worker_session" "$rc $(jq -r .error <<<"$out" 2>/dev/null)"
+done
+check_eq "worker pane: nothing is bound" "no" "$([ -e "$W/.boss/chat.json" ] && echo yes || echo no)"
+printf '{}\n' >"$W/.boss/state.json"
+mkdir -p "$W/.boss/changes/c1"
+jq -nc --arg h "$W" --arg w "$TMP/worker-lane" '{change: "c1", home: $h, worktree: $w}' >"$W/.boss/changes/c1/lane.json"
+printf '%s\n' "$worker_state" >"$TMP/worker-lane/.boss/state.json"
+check_contains "worker pane in a worktree: attach is refused" "worker_session" "$(chat_boss attach --project "$W" 2>&1 || true)"
+rm -f "$CHAT/name"
+check_eq "reused pane id: a chat session is bound" "true" "$(chat_boss attach --project "$W" --json | jq -r '.push_target')"
+
 # 5. Delivery: a waiting session is woken by its own wait, not by a prompt.
 : >"$CHAT/notifications"; : >"$HERDR_STUB_LOG"
 add_msg "$P" change_finished "pull" "d1"
