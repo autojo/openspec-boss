@@ -251,4 +251,21 @@ check_eq "queue origin: the operator's entries are first, then the derived" "pla
 run_boss queue set derived-a --status active --apply none --project "$P_QOS" >/dev/null
 check_contains "queue origin: a rewrite keeps scope and drops the cleared runner" "- [ ] derived-a — active {derived: adds the flag;" "$(cat "$P_QOS/openspec/queue.md")"
 
+# Precedence with levels: explicit CLI > queue override > level of the change > roles.
+P_QLV="$TMP/proj-qlevel"
+make_project "$P_QLV" $'[levels.hard]\napply = ["claude@medium", "claude@high"]\nreview = "codex"' $'[roles]\nplan = "opencode"\napply = "opencode"\nreview = "claude"'
+mkdir -p "$P_QLV/.boss"
+printf '{"active_change":"lv-a","phase":"apply"}\n' >"$P_QLV/.boss/state.json"
+printf -- '- [ ] lv-a — pending [level=hard]\n- [ ] lv-b — pending [apply=codex level=hard]\n' >"$P_QLV/openspec/queue.md"
+qlv() { env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" BOSS_LOG_FILE="$TMP/boss.log" HERDR_ENV=1 bash -c '. "$1/runtime/bin/boss-lib.sh"; . "$1/runtime/bin/boss-escalation.sh"; shift; "$@"' _ "$ROOT" "$@"; }
+qlv escalation_ensure "$P_QLV" lv-a >/dev/null
+check_eq "level precedence: level beats the role default" "claude	level" "$(qlv role_runner_name_and_source "$P_QLV" apply "" lv-a)"
+check_eq "level precedence: the level names the reviewer" "codex	level" "$(qlv role_runner_name_and_source "$P_QLV" review "" lv-a)"
+check_eq "level precedence: the plan role falls back to the roles" "opencode	default" "$(qlv role_runner_name_and_source "$P_QLV" plan "" lv-a)"
+check_eq "level precedence: explicit CLI beats the level" "opencode	cli" "$(qlv role_runner_name_and_source "$P_QLV" apply opencode lv-a)"
+printf '{"active_change":"lv-b","phase":"apply","change_runners":{"change":"lv-b","runners":{"apply":"codex"},"apply":"codex"}}\n' >"$P_QLV/.boss/state.json"
+qlv escalation_ensure "$P_QLV" lv-b >/dev/null
+check_eq "level precedence: queue override beats the level" "codex	queue-snapshot" "$(qlv role_runner_name_and_source "$P_QLV" apply "" lv-b)"
+check_eq "level precedence: the override leaves a single step" "codex|1" "$(jq -r '.escalation | "\(.ladder[0].runner)|\(.ladder | length)"' "$P_QLV/.boss/state.json")"
+
 finish_case

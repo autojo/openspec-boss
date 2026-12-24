@@ -27,6 +27,9 @@ set_state_phase() {
     | .updated_at = $at
     | (if (.active | type) == "object" then .active.phase = $p | .active.phase_started_at = $at else . end)
   ' --arg p "$phase" --arg at "$(now_iso)"
+  if [ "$phase" = "apply" ]; then
+    grade_request_message "$project" "$(state_read_json "$project" | jq -r '.active_change // empty')" || true
+  fi
 }
 
 # --- quota wait loop and gating -----------------------------------------
@@ -1115,6 +1118,7 @@ cmd_run() {
         | .review_worker = null
         | .plan_worker = null
         | .change_runners = $runners
+        | .escalation = null
         | .apply_fix_rounds = 0
         | .review_window_shas = []
         | .budget_overrides = {}
@@ -1141,6 +1145,9 @@ cmd_run() {
         queue_add_change "$project" "$next" active
       fi
       journal_append "$project" "started change $next from $source on branch $branch (base $base)"
+      if [ -n "$(queue_entry_runners_json "$project" "$next" | jq -r '.level // empty')" ]; then
+        escalation_ensure "$project" "$next" "$runner_name" || exit 1
+      fi
       goal_derive_check "$project" || true
       event_emit "$project" "change-started" "$next" "explore" "started" "" \
         "started change $next from $source on branch $branch (base $base)" \
@@ -1210,6 +1217,12 @@ cmd_run() {
         break
       fi
       case "$phase" in explore) ;; *) plan_ahead_advance "$project" "$active" || true ;; esac
+      case "$phase" in
+        apply|test|commit|review)
+          if [ "$phase" = "apply" ]; then escalation_wait_for_grade "$project" "$active"; fi
+          escalation_ensure "$project" "$active" "$runner_name" || exit 1
+          ;;
+      esac
       case "$phase" in
         explore)
           local plan_runner model_result gate_rc worker_rc=0 skip_pair skip_runner skip_source plan_step plan_reps plan_proof
@@ -1532,9 +1545,16 @@ cmd_run() {
             state_update "$project" '.apply_fix_rounds = 0 | .pending_fix = null | .resume_dispatch = null | .last_result = {status: "tests_passed", change: $c, count: $n, at: $at} | .updated_at = $at' \
               --arg c "$active" --argjson n "$test_count" --arg at "$(now_iso)"
           else
-            local effective_apply extra_rounds budget_at budget_result budget_context
+            local effective_apply extra_rounds budget_at budget_result budget_context esc_dec
             fix_rounds="$(state_read_json "$project" | jq -r '.apply_fix_rounds // 0')"
             effective_apply="$(operator_effective_limit_for "$project" "tests_failed" "$max_apply_fix")"
+            if [ "$fix_rounds" -ge "$effective_apply" ] 2>/dev/null &&
+               esc_dec="$(escalation_next_decision "$project" "$active" "the test gate stayed red for $fix_rounds fix attempts")"; then
+              escalation_take_step "$project" "$active" "$esc_dec" "$(state_read_json "$project" | jq -r '.last_review.round // 0')" test_budget '{}' ||
+                die_json "escalation_failed" "cannot record the escalation step for $active"
+              state_update "$project" '.apply_fix_rounds = 0 | .resume_dispatch = {kind: "tests_failed", source: "escalation", test: .last_test} | .updated_at = $at' --arg at "$(now_iso)"
+              continue
+            fi
             if [ "$fix_rounds" -ge "$effective_apply" ] 2>/dev/null; then
               budget_at="$(now_iso)"
               extra_rounds="$(state_read_json "$project" | jq -r '.budget_overrides.tests_failed.extra_rounds // 0')"
@@ -1571,9 +1591,13 @@ cmd_run() {
             fi
             if [ "$gate_rc" -ne 0 ] && [ "$gate_rc" -ne 3 ]; then exit 1; fi
             test_tail="$(test_output_tail "$(printf '%s' "$test_out" | jq -r '.log')" 40)"
-            local fix_prompt
+            local fix_prompt esc_prefix
             fix_prompt="$(compose_test_fix_prompt "$project" "$active" "$test_result" "$test_count" "$test_tail" "$(printf '%s' "$test_out" | jq -r '.command')")"
             fix_prompt="$(question_answer_prompt "$project" "$active" test_fix "$fix_prompt" "$apply_runner" || printf '%s' "$fix_prompt")"
+            if esc_prefix="$(escalation_prompt_prefix "$project" "$active" "$(compose_apply_prompt "$project" "$active" "$apply_runner" "$branch" "$(config_test_command "$project" 2>/dev/null || true)")")"; then
+              fix_prompt="$esc_prefix$fix_prompt"
+              escalation_handover_done "$project"
+            fi
             worker_turn_note "$project" "$active" test_fix apply
             journal_append "$project" "returning $test_result test gate for $active to the apply worker (round $((fix_rounds + 1))/$effective_apply)"
             local fix_worker_rc=0
@@ -1720,6 +1744,33 @@ cmd_run() {
               | .updated_at = $at
             ' --arg at "$(now_iso)"
             journal_append "$project" "resuming stored review findings for $active; sending fix prompt without re-reviewing the commit"
+          elif questions_answered "$project" "$active" escalation >/dev/null; then
+            local esc_choice
+            esc_choice="$(escalation_answer_apply "$project" "$active")"
+            journal_append "$project" "the operator answered the escalation question of $active: $esc_choice"
+            case "$esc_choice" in
+              accept)
+                state_update "$project" '.escalation.accepted = ((.escalation.accepted // []) + [{round: (.last_review.round // 0), kind: "operator", findings: (.last_review.details // [])}]) | .updated_at = $at' --arg at "$(now_iso)"
+                budget_override_clear_kind "$project" "review_findings" "accepted by the operator"
+                set_state_phase "$project" archive
+                continue
+                ;;
+              stop)
+                local stop_result
+                stop_result="$(jq -nc --arg change "$active" --arg at "$(now_iso)" '{status: "review_unverifiable", change: $change, verdict: "stopped_by_operator", at: $at}')"
+                pause_change "$project" "because the operator chose to stop $active after the escalation question" "$stop_result" "$stop_result" &&
+                  outcome="review_unverifiable" || outcome="${PAUSE_OUTCOME:-stopped}"
+                stop_loop=1
+                break
+                ;;
+            esac
+            # continue: a fresh window on the last step of the ladder; the stored findings go to the worker.
+            state_update "$project" '.review_window_shas = [] | .escalation.step_round = (.last_review.round // 0) | .updated_at = $at' --arg at "$(now_iso)"
+            review_from_resume=1
+            review_verdict="findings"
+            review_findings="$(jq -c '.last_review.findings // []' <<<"$project_state")"
+            review_round="$(jq -r '.last_review.round // 1' <<<"$project_state")"
+            window_round=0
           elif questions_answered "$project" "$active" review_fix >/dev/null; then
             # The fix turn stopped for a question: continue it with the known findings.
             review_from_resume=1
@@ -1805,6 +1856,52 @@ cmd_run() {
                 "$(printf '%s' "${review_out:-}" | jq -c '{verdict: .verdict, findings: (.findings // []), reviewed_sha: (.reviewed_sha // null), round: (.round // null), window_round: (.window_round // null), reviewer: (.reviewer // null)}' 2>/dev/null || printf '{}')" \
                 "${review_round}:${window_round}" || true
             fi
+            if [ "$review_verdict" = "findings" ] && [ "$(jq -r '.model_status // ""' <<<"$review_out")" != "question" ]; then
+              local esc_limits esc_after esc_review esc_judged esc_judgement esc_decision esc_action esc_cosmetic
+              esc_limits="$(config_limits_json "$project")" || exit 1
+              esc_after="$(jq -r '.escalate_after_rounds' <<<"$esc_limits")"
+              esc_review="$(jq -nc --argjson f "$review_findings" --argjson e "$(jq -c '.earlier // []' <<<"$review_out")" '{findings: $f, earlier: $e}')"
+              esc_cosmetic="$(jq -nc --argjson r "$esc_review" --argjson n "$review_round" --argjson e "$esc_after" '{review: $r, round: $n, escalate_after: $e}' | escalation_py cosmetic | jq -r '.accept')"
+              if [ "$esc_cosmetic" = "true" ]; then
+                state_update "$project" '.escalation.accepted = ((.escalation.accepted // []) + [{round: $n, kind: "cosmetic", findings: ($d // [])}]) | .updated_at = $at' \
+                  --argjson n "$review_round" --argjson d "$(jq -c '.details // []' <<<"$review_out")" --arg at "$(now_iso)"
+                journal_append "$project" "review round $review_round for $active has only cosmetic findings; they are accepted and listed in the summary"
+                event_emit "$project" "cosmetic-accepted" "$active" "review" "accepted" "" \
+                  "review round $review_round for $active: only cosmetic findings accepted" "$(jq -nc --argjson d "$(jq -c '.details // []' <<<"$review_out")" '{findings: $d}')" || true
+                budget_override_clear_kind "$project" "review_findings" "only cosmetic findings"
+                set_state_phase "$project" archive
+                continue
+              fi
+              esc_judged="$(escalation_record_round "$project" "$active" "$esc_review" "$review_round")" || esc_judged='{"judgement":"normal"}'
+              esc_judgement="$(jq -r '.judgement' <<<"$esc_judged")"
+              esc_decision="$(escalation_decide "$project" "$active" "$review_round" "$esc_judgement")" || esc_decision='{"action":"continue"}'
+              esc_action="$(jq -r '.action' <<<"$esc_decision")"
+              case "$esc_judgement" in
+                stuck|progressing)
+                  journal_append "$project" "review round $review_round for $active judged $esc_judgement: $(jq -c '.reasons' <<<"$esc_judged"); next step: $esc_action ($(jq -r '.reason // ""' <<<"$esc_decision"))" ;;
+              esac
+              if [ "$(jq -r '.overruled // false' <<<"$esc_decision")" = "true" ]; then
+                escalation_event_add "$project" overrule "$review_round" "$(jq -r '.reason' <<<"$esc_decision")" null null
+                escalation_consume_overrule "$project"
+              fi
+              case "$esc_action" in
+                raise|handover)
+                  escalation_take_step "$project" "$active" "$esc_decision" "$review_round" "$(jq -r '.why // "stuck"' <<<"$esc_decision")" "$review_out" ||
+                    die_json "escalation_failed" "cannot record the escalation step for $active"
+                  ;;
+                report)
+                  chat_message_add "$project" escalation "$active" \
+                    "Change $active is judged stuck in review round $review_round ($(jq -c '.reasons' <<<"$esc_judged")). The project has no levels, so nothing is raised automatically." \
+                    "Look at the findings; boss status shows them. [levels] in boss.toml would raise the effort first." "" "escalation:$active:$review_round:report" '{}' || true
+                  ;;
+                ask)
+                  escalation_ask "$project" "$active" "$(jq -r '.why' <<<"$esc_decision")" "$review_round"
+                  if question_pause "$project" "$active" review; then outcome="worker_question"; else outcome="${PAUSE_OUTCOME:-stopped}"; fi
+                  stop_loop=1
+                  break
+                  ;;
+              esac
+            fi
           fi
           if [ "$review_verdict" = "clean" ]; then
             budget_override_clear_kind "$project" "review_findings" "clean review"
@@ -1819,6 +1916,12 @@ cmd_run() {
                 --argjson limit "$effective_review" --argjson base "$max_review" --argjson extra "$extra_rounds" --arg at "$review_at" --arg sha "$review_sha_at" \
                 '{status: "review_findings", change: $change, findings: $f, review_round: $r, window_round: $wr, limit: $limit, max_review_rounds: $limit, base_limit: $base, extra_rounds: $extra, effective_limit: $limit, reviewed_sha: (if $sha == "" then null else $sha end), at: $at}')"
               if grant_unattended_window "$project" "$queue_run_id" review_findings "$review_result"; then continue; fi
+              if [ "$(escalation_ladder_length "$project" "$active")" -gt 0 ]; then
+                escalation_ask "$project" "$active" round_limit "$review_round"
+                if question_pause "$project" "$active" review; then outcome="worker_question"; else outcome="${PAUSE_OUTCOME:-stopped}"; fi
+                stop_loop=1
+                break
+              fi
               review_context="$(jq -nc --arg change "$active" --argjson f "$review_findings" --argjson r "$review_round" --argjson wr "$window_round" \
                 --argjson base "$max_review" --argjson extra "$extra_rounds" --argjson effective "$effective_review" --arg at "$review_at" --arg sha "$review_sha_at" \
                 '{budget_kind: "review", counter: $wr, window_round: $wr, configured_limit: $base, base_limit: $base,
@@ -1849,10 +1952,15 @@ cmd_run() {
                 break
               fi
               if [ "$gate_rc" -ne 0 ] && [ "$gate_rc" -ne 3 ]; then exit 1; fi
-              local finding_text fix_prompt
-              finding_text="$(printf '%s' "$review_findings" | jq -r '.[]? | if type == "string" then . else tostring end')"
+              local finding_text fix_prompt esc_prefix
+              finding_text="$(escalation_findings_text "$project")"
+              [ -n "$finding_text" ] || finding_text="$(printf '%s' "$review_findings" | jq -r '.[]? | if type == "string" then . else tostring end')"
               test_cmd="$(config_test_command "$project" 2>/dev/null || true)"
               fix_prompt="$(compose_review_fix_prompt "$project" "$active" "$finding_text" "$test_cmd")"
+              if esc_prefix="$(escalation_prompt_prefix "$project" "$active" "$(compose_apply_prompt "$project" "$active" "$apply_runner" "$branch" "$test_cmd")")"; then
+                fix_prompt="$esc_prefix$fix_prompt"
+                escalation_handover_done "$project"
+              fi
               fix_prompt="$(question_answer_prompt "$project" "$active" review_fix "$fix_prompt" "$apply_runner" || printf '%s' "$fix_prompt")"
               worker_turn_note "$project" "$active" review_fix apply
               journal_append "$project" "returning review findings for $active to the apply worker"
@@ -1961,6 +2069,7 @@ cmd_run() {
             | .base_branch = null
             | .active = null
             | .change_runners = null
+            | .escalation = null
             | .workers = {}
             | .worker = null
             | .review_worker = null

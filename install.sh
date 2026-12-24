@@ -25,8 +25,8 @@ old_vision_skill_dirs=(
 boss_skill_marker=".boss-managed"
 runtime_files=(boss boss-lib.sh
   boss-apply.sh boss-status.sh boss-review.sh boss-run.sh boss-doctor.sh
-  boss-model.sh boss-test.sh boss-request.sh boss-supervisor.sh boss-chat.sh)
-runtime_lib_files=(boss_model.py boss_state.py boss_quota.py boss_process.py boss_turn.py)
+  boss-model.sh boss-test.sh boss-request.sh boss-supervisor.sh boss-chat.sh boss-escalation.sh)
+runtime_lib_files=(boss_model.py boss_state.py boss_quota.py boss_process.py boss_turn.py boss_escalation.py)
 opencode_commands_dir="$opencode_dir/commands"
 opencode_agents_dir="$opencode_dir/agents"
 claude_commands_dir="$claude_dir/commands/boss"

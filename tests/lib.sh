@@ -274,6 +274,11 @@ case "${1:-} ${2:-}" in
     if [ -n "${HERDR_STUB_START_MARKER:-}" ]; then
       : >"$HERDR_STUB_START_MARKER"
     fi
+    # A real herdr starts the agent process in the pane; its command line is the
+    # evidence of the start arguments (effort, resumed session).
+    if [ -n "${HERDR_STUB_PS_FILE:-}" ]; then
+      printf '9100 1 0:00 0:01 %s %s\n' "${HERDR_STUB_PS_AGENT:-claude}" "$*" >"$HERDR_STUB_PS_FILE"
+    fi
     if [ -n "${HERDR_STUB_ROUND_DIR:-}" ]; then
       oc_now_ms="$(date +%s%3N)"
       if [ ! -f "$HERDR_STUB_ROUND_DIR/opencode-default-session.created" ]; then
@@ -282,6 +287,9 @@ case "${1:-} ${2:-}" in
       printf '%s\n' "$oc_now_ms" >"$HERDR_STUB_ROUND_DIR/opencode-default-session.updated"
     fi
     printf '{"result":{}}\n'
+    ;;
+  "pane process-info")
+    printf '{"result":{"process_info":{"foreground_processes":[{"pid":9100}]}}}\n'
     ;;
   "agent wait")
     if [ -n "${HERDR_STUB_WAIT_FAIL_COUNT:-}" ]; then
@@ -421,7 +429,15 @@ case "${1:-} ${2:-}" in
             verdict="findings"
             findings='["Fix the review bug"]'
           fi
-          printf '{"verdict":"%s","findings":%s,"reviewed_sha":"%s"}\n' "$verdict" "$findings" "$sha" >"$PWD/reviews/$sha-independent.json"
+          # A reviewer that reports structured findings, by id and kind, and
+          # what became of the earlier ones.
+          if [ -n "${HERDR_REVIEW_JSON_FILE:-}" ] && [ -f "$HERDR_REVIEW_JSON_FILE" ]; then
+            jq -c --argjson n "$n" '(.[($n - 1)] // .[-1])' "$HERDR_REVIEW_JSON_FILE" >"$round_dir/review-structured.json"
+            verdict="$(jq -r '.verdict' "$round_dir/review-structured.json")"
+            findings="$(jq -c '.findings // []' "$round_dir/review-structured.json")"
+            earlier="$(jq -c '.earlier // []' "$round_dir/review-structured.json")"
+          fi
+          printf '{"verdict":"%s","findings":%s,"earlier":%s,"reviewed_sha":"%s"}\n' "$verdict" "$findings" "${earlier:-[]}" "$sha" >"$PWD/reviews/$sha-independent.json"
           printf '# Independent review by stub\n' >"$PWD/reviews/$sha-independent.md"
         fi
         ;;

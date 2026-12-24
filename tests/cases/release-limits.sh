@@ -155,7 +155,7 @@ P_LIM="$TMP/proj-limits"
 make_project "$P_LIM"
 out="$(run_boss config-json --project "$P_LIM")"
 check_eq "limits config: default apply fix rounds" "3" "$(printf '%s' "$out" | jq -r '.limits.max_apply_fix_rounds')"
-check_eq "limits config: default review rounds" "5" "$(printf '%s' "$out" | jq -r '.limits.max_review_rounds')"
+check_eq "limits config: default review rounds" "10" "$(printf '%s' "$out" | jq -r '.limits.max_review_rounds')"
 P_LIM2="$TMP/proj-limits-values"
 make_project "$P_LIM2" $'[limits]\nmax_apply_fix_rounds = 6\nmax_review_rounds = 20'
 out="$(run_boss config-json --project "$P_LIM2")"
@@ -167,7 +167,7 @@ check_eq "limits config: env override review rounds" "9" "$(printf '%s' "$out" |
 P_INIT="$TMP/proj-limits-init"
 mkdir -p "$P_INIT/openspec"
 run_boss init --project "$P_INIT" >/dev/null 2>&1
-check_contains "limits init: template has limits comment" "# max_review_rounds = 5" "$(cat "$P_INIT/boss.toml")"
+check_contains "limits init: template has limits comment" "# max_review_rounds = 10" "$(cat "$P_INIT/boss.toml")"
 P_BADLIM="$TMP/proj-limits-bad"
 make_project "$P_BADLIM"
 for lim_case in \
@@ -220,5 +220,23 @@ check_eq "limits status: budget apply" "0/6" "$(printf '%s' "$lim_status" | jq -
 lim_text="$(run_boss status --project "$P_LIM2")"
 check_contains "limits status text: limits line" "limits: max_apply_fix_rounds=6 max_review_rounds=20" "$lim_text"
 check_contains "limits status text: budget line" "budget window: test-fix 0/6, review 0/20" "$lim_text"
+
+# Ten simulated stuck rounds over a ladder of three steps (effort first): two
+# normal rounds, a raise, a pause of rounds_per_step, a handover, a pause, and
+# the question at the end of the ladder.
+LADDER_RL='[{"runner":"a","effort":"high"},{"runner":"a","effort":"max"},{"runner":"b","effort":"high"}]'
+rl_step=0; rl_from=0; rl_seq=""
+for rl_round in 1 2 3 4 5 6 7 8 9 10; do
+  rl_j="stuck"; [ "$rl_round" -lt 3 ] && rl_j="normal"
+  rl_d="$(jq -nc --argjson l "$LADDER_RL" --argjson s "$rl_step" --argjson f "$rl_from" --argjson r "$rl_round" --arg j "$rl_j" \
+    '{ladder: $l, step: $s, step_round: $f, round: $r, judgement: $j, rounds_per_step: 2, max_review_rounds: 10}' |
+    python3 "$ROOT/runtime/lib/boss_escalation.py" decide)"
+  rl_a="$(printf '%s' "$rl_d" | jq -r '.action')"
+  rl_seq="$rl_seq$rl_round:$rl_a "
+  case "$rl_a" in raise|handover) rl_step="$(printf '%s' "$rl_d" | jq -r '.to_step')"; rl_from="$rl_round" ;; ask) break ;; esac
+done
+check_eq "ten rounds: the sequence of the ladder" "1:continue 2:continue 3:raise 4:continue 5:handover 6:continue 7:ask " "$rl_seq"
+check_eq "ten rounds: the round limit asks even when progressing" "round_limit" \
+  "$(jq -nc --argjson l "$LADDER_RL" '{ladder: $l, step: 1, step_round: 9, round: 10, judgement: "progressing", rounds_per_step: 2, max_review_rounds: 10}' | python3 "$ROOT/runtime/lib/boss_escalation.py" decide | jq -r '.why')"
 
 finish_case

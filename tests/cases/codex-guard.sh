@@ -385,7 +385,15 @@ printf -- '- [ ] guard-timeout — pending\n' >"$P_AGT/openspec/queue.md"
 cat >"$STUB/guard-timeout-hook.sh" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
-  *"Propose the change"*) ( sleep 1.5; printf 'working' >"$HERDR_STUB_AGENT_STATUS_FILE" ) >/dev/null 2>&1 & ;;
+  # The worker gets busy again once its propose turn was judged, so that the
+  # guard sees it at work on slow and on fast machines.
+  *"Propose the change"*)
+    (
+      i=0
+      while [ "$i" -lt 600 ] && ! grep -q 'in the propose turn' "$2/.boss/journal.md" 2>/dev/null; do i=$((i + 1)); sleep 0.05; done
+      printf 'working' >"$HERDR_STUB_AGENT_STATUS_FILE"
+    ) >/dev/null 2>&1 &
+    ;;
 esac
 exit 0
 EOF

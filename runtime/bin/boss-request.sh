@@ -6,8 +6,8 @@ request_render_text() {
   local project="$1" out="$2"
   printf '%s' "$out" | jq -r '
     "project: \(.project)",
-    "limits: max_apply_fix_rounds=\(.limits.max_apply_fix_rounds // 3) max_review_rounds=\(.limits.max_review_rounds // 5)",
-    "effective limits: max_apply_fix_rounds=\(.effective_limits.max_apply_fix_rounds // 3) max_review_rounds=\(.effective_limits.max_review_rounds // 5)",
+    "limits: max_apply_fix_rounds=\(.limits.max_apply_fix_rounds // 3) max_review_rounds=\(.limits.max_review_rounds // 10)",
+    "effective limits: max_apply_fix_rounds=\(.effective_limits.max_apply_fix_rounds // 3) max_review_rounds=\(.effective_limits.max_review_rounds // 10)",
     (.budget_overrides // {} | to_entries[] |
       "budget override \(.key): base=\(.value.base_limit // "?") extra=\(.value.extra_rounds // 0) effective=\(.value.effective_limit // "?") source=\(.value.source // "continue-extra") request=\(.value.request_id // "-")"),
     (if .pending_request == null then

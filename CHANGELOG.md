@@ -1,5 +1,15 @@
 ## Unreleased
 
+- Effort first: an optional `[levels.simple]` / `[levels.hard]` ladder of apply
+  steps (`runner@effort`), `boss grade`, structured review findings (id, kind,
+  fixed or open), a progress judgement from round 3, a raise of the effort in
+  the same session (Claude Code and Codex restart with the same session id,
+  OpenCode sets the variant), a handover file for a new session, cosmetic
+  findings after round 3 counted as clean, and a question to the operator at
+  the end of the ladder. New `[limits]` keys `escalate_after_rounds`,
+  `rounds_per_step`, `context_handover_percent`; queue entries accept
+  `level=simple|hard`.
+- **Breaking:** the default of `max_review_rounds` rises from 5 to 10.
 - Planning has two turns in one worker session: an explore turn that ends with
   questions (`boss ask`) or the sentence "Nothing is open.", and, after the
   answers, a propose turn. The runtime checks in the harness record that each

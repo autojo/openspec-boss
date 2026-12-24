@@ -72,7 +72,10 @@ The slim schema is:
 - optional `[quota]` — subscription quota thresholds, poll interval and
   optional `[quota.claude]` / `[quota.codex]` overrides;
 - optional `[limits]` — resumable round budgets (`max_apply_fix_rounds`,
-  default `3`; `max_review_rounds`, default `5`);
+  default `3`; `max_review_rounds`, default `10`; `escalate_after_rounds`,
+  `rounds_per_step`, `context_handover_percent`);
+- optional `[levels.simple]` / `[levels.hard]` — a ladder of apply steps
+  (`runner` or `runner@effort`) and optional `plan` and `review` runners;
 - optional `[questions]` — what happens with unanswered questions and who
   decides technical matters (`unanswered`, `deadline_min`,
   `technical_decisions`);
@@ -144,7 +147,7 @@ five_hour_stop_percent = 90
 
 [limits]
 max_apply_fix_rounds = 3
-max_review_rounds = 5
+max_review_rounds = 10
 
 # Optional, these are the defaults:
 # [questions]
@@ -247,7 +250,10 @@ The optional project `[limits]` table sets positive integer round budgets:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `max_apply_fix_rounds` | `3` | Consecutive failed test-fix attempts per window |
-| `max_review_rounds` | `5` | Distinct reviewed commits per review window |
+| `max_review_rounds` | `10` | Distinct reviewed commits per review window |
+| `escalate_after_rounds` | `3` | Normal review rounds before progress is judged |
+| `rounds_per_step` | `2` | Rounds a step runs before the next raise or handover |
+| `context_handover_percent` | `85` | Context use (1 to 100) at which a new session takes over, where the harness reports it |
 
 `BOSS_MAX_APPLY_FIX_ROUNDS` and `BOSS_MAX_REVIEW_ROUNDS` override the project
 values for one process only. Unknown keys or non-positive values are rejected
@@ -263,6 +269,75 @@ state and records an operator request; `boss resume` consumes the decision and
 sends the stored fix directly to the apply worker without re-running the gate
 or re-reviewing the same commit. A fresh window that reaches its limit again
 pauses with a new request id.
+
+### Levels, grading and escalation
+
+An optional `[levels]` table gives each grade a ladder of apply steps. A step is
+a runner name, optionally with the effort to start it with:
+
+```toml
+[levels.simple]
+apply  = ["deepseek@high", "deepseek@max", "claude@high"]
+review = "claude"
+
+[levels.hard]
+apply  = ["claude@medium", "claude@high", "claude@xhigh"]
+review = "claude"
+```
+
+Unknown runners, efforts the harness does not support (Claude: `low`, `medium`,
+`high`, `xhigh`, `max`) and empty lists fail with `invalid_levels_config`.
+Without `[levels]` nothing changes: the runners of `[roles]` are used and a stuck
+change is only reported to the chat session. `boss doctor` warns when a step and
+the reviewer would be the same model; the warning never stops a run.
+
+After planning, the chat session grades the change: `boss grade <change>
+simple|hard --reason <why>`. A queue entry can name the level itself
+(`[level=hard]`, `boss queue add <change> --level hard`); the session does not
+change that. The loop waits at most `BOSS_GRADE_WAIT_S` (default 90) seconds for
+a grade while a chat session is bound, and an ungraded change runs as `hard`.
+The grade and the ladder are fixed when apply starts; later edits of `boss.toml`
+or of the queue entry do not change a running change. A runner named by the
+queue entry or `--runner` keeps the ladder to the steps that use it.
+
+Review rounds 1 to `escalate_after_rounds` (3) run in the same session with the
+same effort. Every finding has an id, a kind (`behaviour`, `test`, `spec`,
+`cosmetic`; an unknown or missing kind counts as `behaviour`) and, from round 2,
+the reviewer says for each earlier finding whether it is fixed or still open.
+From round 3 on a round is judged `progressing` or `stuck`: stuck when a finding
+returns, stays open after a fix, or the number of non-cosmetic findings did not
+fall. `boss escalation overrule --reason <why>` lets the chat session declare
+the next stuck judgement progress. A stuck change gets, in this order and with at
+least `rounds_per_step` rounds between steps:
+
+1. more effort in the same session (the context is kept). Claude Code and Codex
+   are restarted at a turn boundary with the same session id
+   (`claude --resume <id> --effort <level>`, `codex resume <id> --config
+   model_reasoning_effort=<level>`); the effort is a start argument of that one
+   process, `/effort` and `/model` are never used because they can save a new
+   default. The runtime reads the command line of the process and sends no
+   prompt unless it names the new effort. OpenCode sets the variant of the
+   session through its API and confirms it from the session record. A session
+   that cannot be continued is replaced by a fresh worker.
+2. a new session or another runner with a handover file
+   `.boss/handover/<change>-<n>.md` (state, open findings, what was tried). The
+   old session is asked to add its own account; the runtime builds the file from
+   the recorded facts either way. The same happens when a Codex session reports
+   more than `context_handover_percent` of its context window; Claude Code and
+   OpenCode do not report the size of their window, so no handover happens for
+   that reason there.
+3. at the end of the ladder, or at `max_review_rounds` on a project with levels,
+   a product question to the operator with the open findings, what was tried
+   and a recommendation (continue, accept, stop). `[questions] unanswered` applies:
+   `park` parks the change, `deadline` follows the recommendation.
+
+After round 3, a review with only `cosmetic` findings counts as clean; they are
+listed in the change summary. The test-fix budget takes the next ladder step
+before it pauses. Raises, handovers, the grade and accepted findings appear in
+`boss status`, the events (`change-graded`, `escalation-raise`,
+`escalation-handover`, `escalation-ask`, `cosmetic-accepted`) and the summary.
+A raise applies to one change only: the next change starts on its first step,
+and `boss.toml` and the default effort of a harness are never changed.
 
 ### Worker turns
 

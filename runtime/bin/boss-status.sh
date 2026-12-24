@@ -158,6 +158,10 @@ status_build_json() {
           review_window_rounds: (($s.review_window_shas // []) | unique | length),
           max_review_rounds: $effective_limits.max_review_rounds
         },
+        escalation: (if ($s.escalation // null) == null then null else
+          ($s.escalation | {change, level: (.grade.level // null), grade, step: (.step // 0), ladder: (.ladder // []),
+             current: ((.ladder // [])[.step // 0] // null), events: (.events // []), rounds: (.rounds // []),
+             accepted: (.accepted // []), handover: (.handover // null)}) end),
         pending_request: ($s.pending_request // null),
         last_request: ($s.last_request // null),
         pending_fix: ($s.pending_fix // null),
@@ -377,11 +381,16 @@ cmd_status() {
        (.artifact_guard) as $ag
        | "artifact guard: outcome=\($ag.outcome // "unknown") elapsed_ms=\($ag.elapsed_ms // 0) active=\($ag.worker.active // false | sval) quiet_for_ms=\($ag.worker.quiet_for_ms // 0 | sval) artifacts_ready=\($ag.artifacts.ready // false | sval) artifact_mtimes=" + (((($ag.artifact_mtimes // []) | map("\(.path)@\(.mtime_ms // 0)") | join(","))))
      else empty end),
-    "limits: max_apply_fix_rounds=\(.limits.max_apply_fix_rounds // 3) max_review_rounds=\(.limits.max_review_rounds // 5)",
-    "effective limits: max_apply_fix_rounds=\(.effective_limits.max_apply_fix_rounds // 3) max_review_rounds=\(.effective_limits.max_review_rounds // 5)",
+    "limits: max_apply_fix_rounds=\(.limits.max_apply_fix_rounds // 3) max_review_rounds=\(.limits.max_review_rounds // 10)",
+    "effective limits: max_apply_fix_rounds=\(.effective_limits.max_apply_fix_rounds // 3) max_review_rounds=\(.effective_limits.max_review_rounds // 10)",
     (.budget_overrides // {} | to_entries[] |
       "budget override \(.key): base=\(.value.base_limit // "?") extra=\(.value.extra_rounds // 0) effective=\(.value.effective_limit // "?") source=\(.value.source // "continue-extra") request=\(.value.request_id // "-")"),
-    "budget window: test-fix \(.budgets.apply_fix_rounds // 0)/\(.budgets.max_apply_fix_rounds // 3), review \(.budgets.review_window_rounds // 0)/\(.budgets.max_review_rounds // 5)",
+    "budget window: test-fix \(.budgets.apply_fix_rounds // 0)/\(.budgets.max_apply_fix_rounds // 3), review \(.budgets.review_window_rounds // 0)/\(.budgets.max_review_rounds // 10)",
+    (if .escalation then .escalation |
+      "level: \(.level // "none") (\(.grade.origin // "?"): \(.grade.reason // ""))"
+        + (if (.ladder | length) > 0 then "; step \((.step // 0) + 1)/\(.ladder | length): \(.current.runner)" + (if (.current.effort // "") != "" then "@\(.current.effort)" else "" end) else "; no ladder, roles are used" end)
+     else empty end),
+    (.escalation.events[]? | select(.type != "grade") | "escalation: \(.type) in round \(.round): \(.reason)"),
     (if .unattended_budget then .unattended_budget |
       "extra windows used: test-fix \(.used.extra_test_fix_windows // 0)/\(.allowance.extra_test_fix_windows), review \(.used.extra_review_windows // 0)/\(.allowance.extra_review_windows)"
      else empty end),
@@ -617,7 +626,7 @@ cmd_queue() {
   [ -n "$sub" ] || sub="list"
   local add_change="" add_status="pending" status_given=0
   local plan_value="" apply_value="" review_value="" have_plan=0 have_apply=0 have_review=0
-  local origin_value="" scope_value="" have_origin=0 have_scope=0
+  local origin_value="" scope_value="" have_origin=0 have_scope=0 level_value="" have_level=0
   local -a role_args=()
   while [ $# -gt 0 ]; do
     arg="$1"; shift
@@ -630,6 +639,7 @@ cmd_queue() {
       --review) review_value="${1:-}"; have_review=1; shift ;;
       --origin) origin_value="${1:-}"; have_origin=1; shift ;;
       --scope) scope_value="${1:-}"; have_scope=1; shift ;;
+      --level) level_value="${1:-}"; have_level=1; shift ;;
       -h|--help) usage ;;
       --*) usage_error "unknown option: $arg" ;;
       *) if [ -z "$add_change" ]; then add_change="$arg"; else usage_error "unexpected argument: $arg"; fi ;;
@@ -637,6 +647,9 @@ cmd_queue() {
   done
   if [ "$have_origin" -eq 1 ]; then
     case "$origin_value" in operator|derived) ;; *) usage_error "--origin must be operator or derived" ;; esac
+  fi
+  if [ "$have_level" -eq 1 ]; then
+    case "$level_value" in simple|hard|none) ;; *) usage_error "--level must be simple, hard or none" ;; esac
   fi
   [ "$have_plan" -eq 0 ] || [ -n "$plan_value" ] || usage_error "--plan requires a runner name or 'none'"
   [ "$have_apply" -eq 0 ] || [ -n "$apply_value" ] || usage_error "--apply requires a runner name or 'none'"
@@ -650,6 +663,7 @@ cmd_queue() {
   [ "$have_plan" -eq 0 ] || role_args+=("plan=$plan_value")
   [ "$have_apply" -eq 0 ] || role_args+=("apply=$apply_value")
   [ "$have_review" -eq 0 ] || role_args+=("review=$review_value")
+  [ "$have_level" -eq 0 ] || role_args+=("level=$level_value")
   [ "$have_origin" -eq 0 ] || role_args+=("origin=$origin_value")
   [ "$have_scope" -eq 0 ] || role_args+=("scope=$scope_value")
   project="$(resolve_project "$project_name")"
@@ -660,7 +674,7 @@ cmd_queue() {
       return
       ;;
     add)
-      [ -n "$add_change" ] || usage_error "usage: boss queue add <change> [--status pending|done|active] [--plan <runner>] [--apply <runner>] [--review <runner>] [--origin operator|derived] [--scope <text>]"
+      [ -n "$add_change" ] || usage_error "usage: boss queue add <change> [--status pending|done|active] [--plan <runner>] [--apply <runner>] [--review <runner>] [--level simple|hard] [--origin operator|derived] [--scope <text>]"
       if [ "${#role_args[@]}" -gt 0 ]; then
         queue_add_change "$project" "$add_change" "$add_status" "${role_args[@]}" >/dev/null
       else
@@ -677,7 +691,7 @@ cmd_queue() {
       queue_remove_change "$project" "$add_change" >/dev/null
       ;;
     set)
-      [ -n "$add_change" ] || usage_error "usage: boss queue set <change> [--status <status>] [--plan <runner|none>] [--apply <runner|none>] [--review <runner|none>]"
+      [ -n "$add_change" ] || usage_error "usage: boss queue set <change> [--status <status>] [--plan <runner|none>] [--apply <runner|none>] [--review <runner|none>] [--level simple|hard|none]"
       if [ "$status_given" -eq 1 ]; then
         if [ "${#role_args[@]}" -gt 0 ]; then
           queue_set_status "$project" "$add_change" "$add_status" "${role_args[@]}" >/dev/null

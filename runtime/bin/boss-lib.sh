@@ -235,6 +235,7 @@ boss_model_py() { boss_py_file boss_model.py; }
 boss_quota_py() { boss_py_file boss_quota.py; }
 boss_process_py() { boss_py_file boss_process.py; }
 boss_turn_py() { boss_py_file boss_turn.py; }
+boss_escalation_py() { boss_py_file boss_escalation.py; }
 
 # --- project and configuration ------------------------------------------
 
@@ -309,6 +310,8 @@ try:
         data = tomllib.load(f)
 except Exception as exc:
     sys.exit("cannot parse %s: %s" % (sys.argv[1], exc))
+LIMIT_DEFAULTS = {"max_apply_fix_rounds": 3, "max_review_rounds": 10, "escalate_after_rounds": 3,
+                  "rounds_per_step": 2, "context_handover_percent": 85}
 if isinstance(data, dict):
     q = data.get("quota")
     if isinstance(q, dict):
@@ -335,10 +338,10 @@ if isinstance(data, dict):
         }
     limits = data.get("limits")
     if isinstance(limits, dict):
-        limits.setdefault("max_apply_fix_rounds", 3)
-        limits.setdefault("max_review_rounds", 5)
+        for key, value in LIMIT_DEFAULTS.items():
+            limits.setdefault(key, value)
     elif "limits" not in data:
-        data["limits"] = {"max_apply_fix_rounds": 3, "max_review_rounds": 5}
+        data["limits"] = dict(LIMIT_DEFAULTS)
     unattended = data.setdefault("unattended", {})
     if isinstance(unattended, dict):
         for key in ("extra_test_fix_windows", "extra_review_windows"):
@@ -407,7 +410,7 @@ validate_config_json() {
         bad("invalid_project_config"; "boss.toml must be a TOML table")
       else empty end )
     , ( $c | keys[] as $k
-      | select($k | IN("roles", "runners", "models", "tests", "review", "quota", "limits", "unattended", "questions", "chat", "workers") | not)
+      | select($k | IN("roles", "runners", "models", "tests", "review", "quota", "limits", "levels", "unattended", "questions", "chat", "workers") | not)
       | if ($k | IN("projects", "profiles", "agents", "missions", "default",
                     "model_providers", "lessons", "journal")) then
           bad("legacy_config"; "old global setting \($k) is not accepted in project boss.toml; use project-local roles, runners, models and tests")
@@ -529,14 +532,16 @@ validate_config_json() {
         else empty end )
     , ( if ($c | has("limits")) then
           if ($c.limits | type) != "object" then
-            bad("invalid_limits_config"; "limits must be a table with max_apply_fix_rounds and max_review_rounds")
+            bad("invalid_limits_config"; "limits must be a table with max_apply_fix_rounds, max_review_rounds, escalate_after_rounds, rounds_per_step and context_handover_percent")
           else
             ($c.limits | to_entries[]
              | .key as $k | .value as $v
-             | if ($k | IN("max_apply_fix_rounds", "max_review_rounds") | not) then
-                 bad("invalid_limits_config"; "unknown limits setting \($k); use max_apply_fix_rounds or max_review_rounds")
+             | if ($k | IN("max_apply_fix_rounds", "max_review_rounds", "escalate_after_rounds", "rounds_per_step", "context_handover_percent") | not) then
+                 bad("invalid_limits_config"; "unknown limits setting \($k); use max_apply_fix_rounds, max_review_rounds, escalate_after_rounds, rounds_per_step or context_handover_percent")
                elif (($v | type) != "number" or $v < 1 or ($v | floor) != $v) then
                  bad("invalid_limits_config"; "limits.\($k) must be a positive integer")
+               elif $k == "context_handover_percent" and $v > 100 then
+                 bad("invalid_limits_config"; "limits.context_handover_percent must be an integer from 1 to 100")
                else empty end)
           end
         else empty end )
@@ -610,6 +615,9 @@ validate_config_json() {
             bad("invalid_model_billing"; "model \($k) helpers must be a list of globs")
           else empty end) )
   ' 2>/dev/null || true)"
+  if [ -z "$bad" ] && printf '%s' "$cfg" | jq -e 'has("levels")' >/dev/null 2>&1; then
+    bad="$(printf '%s' "$cfg" | python3 "$(boss_escalation_py)" validate 2>/dev/null || true)"
+  fi
   if [ -n "$bad" ]; then
     first="$(printf '%s\n' "$bad" | head -n 1)"
     code="${first%%$'\t'*}"
@@ -757,7 +765,7 @@ config_limits_json() {
     cfg="$(config_json "$project")" || return 1
   fi
   apply_v="$(printf '%s' "$cfg" | jq -r '.limits.max_apply_fix_rounds // 3')"
-  review_v="$(printf '%s' "$cfg" | jq -r '.limits.max_review_rounds // 5')"
+  review_v="$(printf '%s' "$cfg" | jq -r '.limits.max_review_rounds // 10')"
   if [ -n "${BOSS_MAX_APPLY_FIX_ROUNDS:-}" ]; then
     case "$BOSS_MAX_APPLY_FIX_ROUNDS" in
       ''|*[!0-9]*|0) die_json "invalid_limits_config" "BOSS_MAX_APPLY_FIX_ROUNDS must be a positive integer" ;;
@@ -770,8 +778,11 @@ config_limits_json() {
     esac
     review_v="$BOSS_MAX_REVIEW_ROUNDS"
   fi
-  jq -nc --argjson apply "$apply_v" --argjson review "$review_v" \
-    '{max_apply_fix_rounds: $apply, max_review_rounds: $review}'
+  printf '%s' "$cfg" | jq -c --argjson apply "$apply_v" --argjson review "$review_v" '
+    {max_apply_fix_rounds: $apply, max_review_rounds: $review,
+     escalate_after_rounds: (.limits.escalate_after_rounds // 3),
+     rounds_per_step: (.limits.rounds_per_step // 2),
+     context_handover_percent: (.limits.context_handover_percent // 85)}'
 }
 
 # engine_openspec_spelling <kind> <explore|propose|apply> -- canonical
@@ -815,6 +826,47 @@ apply_template_for() {
     claude|codex|opencode) engine_openspec_spelling "$target" apply ;;
     *) printf '/opsx-apply {change}\n' ;;
   esac
+}
+
+# --- levels: what the lib needs to resolve a runner -------------------------
+
+escalation_py() { python3 "$(boss_escalation_py)" "$@"; }
+
+# escalation_of <project> <change> -- the .escalation object of this change or {}.
+escalation_of() {
+  state_read_json "$1" | jq -c --arg c "$2" '(.escalation // {}) | if .change == $c then . else {} end'
+}
+
+# escalation_ladder_length <project> <change> -- number of steps of the ladder.
+escalation_ladder_length() {
+  escalation_of "$1" "$2" | jq -r '(.ladder // []) | length'
+}
+
+# escalation_level_runner <state-json> <role> <change> -- the runner the level of
+# the change names for a role: the current step for apply, plan and review.
+escalation_level_runner() {
+  jq -r --arg r "$2" --arg c "$3" '
+    (.escalation // {}) | select(.change == $c)
+    | if $r == "apply" then (.ladder // [])[.step // 0].runner // empty
+      elif $r == "plan" then .plan // empty
+      elif $r == "review" then .review // empty
+      else empty end' <<<"$1" 2>/dev/null || true
+}
+
+# escalation_runner_effort <project> <change> <runner-json> -- the runner with the
+# effort of the current step, when that step uses this runner.
+escalation_runner_effort() {
+  local project="$1" change="$2" runner="$3" state
+  [ -n "$change" ] || { printf '%s\n' "$runner"; return 0; }
+  state="$(state_read_json "$project" 2>/dev/null)"
+  jq -e 'type == "object"' <<<"$state" >/dev/null 2>&1 || state='{}'
+  jq -c --argjson s "$state" --arg c "$change" '
+    ($s.escalation // {}) as $e
+    | if ($e.change // "") != $c then .
+      else ($e.ladder // [])[$e.step // 0] as $step
+        | if $step == null or $step.runner != .name or ($step.effort // "") == "" then .
+          else .effort = $step.effort | (if (.variant // "") != "" then .variant = $step.effort else . end) end
+      end' <<<"$runner"
 }
 
 # resolve_runner_json <project> <name> -- complete runner JSON with catalog
@@ -884,6 +936,13 @@ role_runner_name_and_source() {
         return 0
       fi
     fi
+    if [ -n "$change" ]; then
+      override="$(escalation_level_runner "$state" "$role" "$change")"
+      if [ -n "$override" ]; then
+        printf '%s\tlevel\n' "$override"
+        return 0
+      fi
+    fi
   fi
   cfg="$(config_json "$project")" || return 1
   name="$(printf '%s' "$cfg" | jq -r --arg r "$role" '
@@ -904,7 +963,13 @@ resolve_role_runner() {
   selection="$(role_runner_name_and_source "$project" "$role" "$explicit" "$change")" || exit 1
   name="${selection%%$'\t'*}"
   [ -n "$name" ] || die_json "role_runner_missing" "no runner configured for role '$role' in $project/boss.toml"
-  resolve_runner_json "$project" "$name"
+  local resolved
+  resolved="$(resolve_runner_json "$project" "$name")" || exit 1
+  if [ "$role" = "apply" ]; then
+    [ -n "$change" ] || change="$(state_read_json "$project" | jq -r '.active_change // .active.change // empty')"
+    resolved="$(escalation_runner_effort "$project" "$change" "$resolved")" || exit 1
+  fi
+  printf '%s\n' "$resolved"
 }
 
 # change_queue_runners_validated_json <project> <change> -- validate every
@@ -1011,6 +1076,12 @@ runner_source_for() {
   fi
 }
 
+# runner_core_fingerprint <runner-json> -- the same hash without the effort, so
+# that a raised effort is told apart from another model, agent or arguments.
+runner_core_fingerprint() {
+  runner_config_fingerprint "$(printf '%s' "$1" | jq -c '.effort = null | .variant = null')"
+}
+
 # runner_config_fingerprint <runner-json> -- stable hash of the native launch
 # settings. Prompt/template fields are excluded so only runner changes that
 # require a fresh native worker process force a tab restart.
@@ -1115,7 +1186,7 @@ codex_start_args() {
 
 # runner_tab_args <role> <runner-json> -- native start arguments, one per line.
 runner_tab_args() {
-  local role="$1" runner="$2" kind model effort variant agent profile mode settings
+  local role="$1" runner="$2" kind model effort variant agent profile mode settings resume
   kind="$(printf '%s' "$runner" | jq -r '.kind // empty')"
   model="$(printf '%s' "$runner" | jq -r '.model // empty')"
   effort="$(printf '%s' "$runner" | jq -r '.effort // empty')"
@@ -1124,10 +1195,14 @@ runner_tab_args() {
   profile="$(printf '%s' "$runner" | jq -r '.profile // empty')"
   case "$kind" in
     codex)
+      resume="$(printf '%s' "$runner" | jq -r '.resume_session // empty')"
+      [ -z "$resume" ] || printf 'resume\n%s\n' "$resume"
       codex_start_args "$runner"
       ;;
     claude)
       local args
+      resume="$(printf '%s' "$runner" | jq -r '.resume_session // empty')"
+      [ -z "$resume" ] || printf -- '--resume\n%s\n' "$resume"
       args="$(printf '%s' "$runner" | jq -r '(.args // [])[]? | tostring')"
       [ -n "$args" ] && printf '%s\n' "$args"
       [ -n "$model" ] && printf -- '--model\n%s\n' "$model"
@@ -1840,7 +1915,7 @@ review_gate_evidence_for() {
 }
 
 review_prompt_for() {
-  local change="$1" root="$2" sha="$3" review_json="$4" review_md="$5" gate_evidence="${6:-}"
+  local change="$1" root="$2" sha="$3" review_json="$4" review_md="$5" gate_evidence="${6:-}" previous="${7:-}"
   local ev_result="" ev_count="" ev_command="" ev_log="" ev_failed="" ev_sha="" ev_tested_at=""
   if [ -n "$gate_evidence" ] && printf '%s' "$gate_evidence" | jq -e --arg sha "$sha" '
       type == "object" and .result == "pass" and ((.tested_sha // "") == $sha)
@@ -1873,7 +1948,13 @@ review_prompt_for() {
   printf 'Reviewer scope: do not edit code. Do not rerun the full configured acceptance suite, even if project AGENTS.md or task lists demand it.\n'
   printf 'Read the committed diff, proposal, specs, design, tasks, tests and the gate log. Assess the plausibility of the supplied gate evidence when present: check that its result, executed test count, configured command and log match the configured gate and the committed diff; report implausible, zero-count, truncated or mismatched evidence as a finding.\n'
   printf 'Use only targeted diagnostics or mutations for the changed area; typecheck, lint and build remain allowed because the runtime gate does not run them.\n'
-  printf 'Write %s as JSON {"verdict":"clean"|"findings","findings":[],"reviewed_sha":"%s"} and %s as Markdown starting with "# Independent review by <model> - not a verdict".\n' "$review_json" "$sha" "$review_md"
+  if [ -n "$previous" ] && [ "$previous" != "[]" ]; then
+    printf 'Findings of the earlier review round, which the worker has tried to fix:\n'
+    printf '%s' "$previous" | jq -r '.[] | "- [\(.id)] (\(.kind)) \(.text)"'
+    printf 'For every one of them state in "earlier" whether it is fixed or still open. If the same problem comes back or stays, report it under its old id, not under a new one.\n'
+  fi
+  printf 'Give every finding a stable "id" and a "kind": behaviour (wrong behaviour), test (a missing or wrong test), spec (a deviation from the specs) or cosmetic (naming, formatting, comments and wording only). When in doubt the kind is behaviour.\n'
+  printf 'Write %s as JSON {"verdict":"clean"|"findings","findings":[{"id":"<id>","kind":"behaviour|test|spec|cosmetic","state":"new|open","description":"<text>"}],"earlier":[{"id":"<earlier id>","state":"fixed|open"}],"reviewed_sha":"%s"} and %s as Markdown starting with "# Independent review by <model> - not a verdict".\n' "$review_json" "$sha" "$review_md"
   worker_question_instruction
   printf 'End your turn after writing both files, or after raising a question.\n'
 }
@@ -3403,7 +3484,8 @@ turn_ps_table() {
   if [ -n "${BOSS_TURN_PS_FILE:-}" ] && [ -f "$BOSS_TURN_PS_FILE" ]; then
     cat "$BOSS_TURN_PS_FILE"
   else
-    ps -axo pid=,ppid=,cputime=,etime=,command= 2>/dev/null || true
+    # -ww: without it ps cuts the command line at the width of the terminal.
+    ps -axww -o pid=,ppid=,cputime=,etime=,command= 2>/dev/null || true
   fi
 }
 
@@ -5038,7 +5120,7 @@ operator_request_create() {
   fi
   choice_desc="$(printf '%s' "$choices" | jq -r 'map(.id + (if .requires_extra_rounds then " --extra-rounds <n>" else "" end)) | join(", ")')"
   choice_cmds="$(printf '%s' "$choices" | jq -r 'map(.command) | join("; ")')"
-  base_limits="$(config_limits_json "$project" 2>/dev/null || printf '{"max_apply_fix_rounds":3,"max_review_rounds":5}')"
+  base_limits="$(config_limits_json "$project" 2>/dev/null || printf '{"max_apply_fix_rounds":3,"max_review_rounds":10}')"
   eff_limits="$(operator_request_effective_limits_json "$base_limits" "$state")"
   base_apply="$(printf '%s' "$base_limits" | jq -r '.max_apply_fix_rounds')"
   base_review="$(printf '%s' "$base_limits" | jq -r '.max_review_rounds')"
@@ -5263,9 +5345,9 @@ operator_request_notice_stderr() {
   answer_command="$(printf '%s' "$request" | jq -r '.answer_command // ("boss answer " + .id + " <choice> [--extra-rounds <n>]")')"
   resume_command="$(printf '%s' "$request" | jq -r '.resume_command // "boss resume"')"
   base_apply="$(printf '%s' "$base_limits" | jq -r '.max_apply_fix_rounds // 3')"
-  base_review="$(printf '%s' "$base_limits" | jq -r '.max_review_rounds // 5')"
+  base_review="$(printf '%s' "$base_limits" | jq -r '.max_review_rounds // 10')"
   eff_apply="$(printf '%s' "$effective_limits" | jq -r '.max_apply_fix_rounds // 3')"
-  eff_review="$(printf '%s' "$effective_limits" | jq -r '.max_review_rounds // 5')"
+  eff_review="$(printf '%s' "$effective_limits" | jq -r '.max_review_rounds // 10')"
   {
     printf 'operator request %s [%s] kind=%s change=%s phase=%s\n' "$id" "$status" "$kind" "$change" "$phase"
     printf 'reason: %s\n' "$reason"

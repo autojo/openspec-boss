@@ -73,6 +73,8 @@ again after an attach.
 | `queue_empty` | Say so and ask for or suggest the next change |
 | `derive_changes` | The project has a goal and the queue runs low; derive further changes, see “Derive changes from the goal” |
 | `plan_incomplete` | A change of the operator is incomplete and held back; ask whether the boss should plan it (`boss queue plan <change>`) |
+| `grade_needed` | A change is planned and has no level; grade it before apply starts, see “Grade and escalate” |
+| `escalation` | A stuck change got more effort in the same session, a handover, or has no ladder; tell the operator briefly |
 
 ## Decide or ask
 
@@ -176,7 +178,7 @@ warns when it is tracked by Git.
 
 The optional `[limits]` table sets `max_apply_fix_rounds` (default 3
 consecutive failed test-fix attempts per window) and `max_review_rounds`
-(default 5 distinct reviewed commits per window). Environment overrides
+(default 10 distinct reviewed commits per window). Environment overrides
 `BOSS_MAX_APPLY_FIX_ROUNDS` and `BOSS_MAX_REVIEW_ROUNDS` win for one process
 only. `boss status`, `boss run --json` and the journal report base and
 effective limits and window counters; a budget pause names the reached limit
@@ -292,6 +294,42 @@ On a `derive_changes` message, or when the operator asks for goal-driven work:
    `boss goal reached --reason "<which parts were implemented by which changes>"`
    and tell the operator once. The runtime asks again only after the goal, the
    specs or the queue change.
+
+## Grade and escalate
+
+Only projects with `[levels]` in `boss.toml` grade. After planning, answer a
+`grade_needed` message with `boss grade <change> simple|hard --reason <why>`
+before apply starts; the loop waits only a short time for it and runs an
+ungraded change as `hard`. A level named in the queue entry (`level=hard`) is
+the operator's and stays. Weigh these when you grade:
+
+- size: few files and one clear step is `simple`, many files or many tasks is
+  `hard`;
+- risk: concurrency, data migration, security, public interfaces or
+  irreversible effects make it `hard`;
+- unclear parts: open assumptions, new ground in the code base or specs that
+  need interpretation make it `hard`;
+- affected areas: one area is `simple`, several areas that must agree are
+  `hard`.
+
+When in doubt grade `hard`. Record the reason in one sentence.
+
+Review rounds 1 to 3 run in the same session with the same effort. From round 3
+the runtime judges each round with findings as progressing or stuck, using the
+ids and kinds of the findings. A stuck change first gets more effort in the same
+worker session, which keeps its context; only when the highest effort of the
+runner is not enough, the context is nearly full or the session cannot continue
+does a new session or another runner take over, with a handover file. Never
+recommend a new session or another model while a higher effort is available in
+the current session. Tell the operator briefly about each raise and its reason
+(the `escalation` message has both). If you think a round judged stuck was
+progress, run `boss escalation overrule --reason <why>` before the next round;
+the reason is recorded. At the end of the ladder, or at `max_review_rounds`, a
+question with the open findings, what was tried and a recommendation reaches
+you: decide it or present it like any product question. Cosmetic findings after
+round 3 count as clean and are listed in the summary; wrong behaviour and
+missing tests are always fixed. Never change `boss.toml` or a harness default
+for an escalation; it applies to one change.
 
 ## Per-change loop
 

@@ -24,6 +24,9 @@ import time
 
 QUEUE_HEADER = "# Change queue\n\n"
 ROLE_KEYS = ("plan", "apply", "review")
+# A queue entry may also carry the level of the change next to its runners.
+LEVEL_KEY = "level"
+LEVEL_VALUES = ("simple", "hard")
 # "parked" marks a change that waits for an answer; it is never picked as next.
 VALID_STATUSES = ("pending", "active", "done", "parked")
 MESSAGE_KINDS = (
@@ -37,6 +40,8 @@ MESSAGE_KINDS = (
     "queue_empty",
     "derive_changes",
     "plan_incomplete",
+    "grade_needed",
+    "escalation",
 )
 INBOX_KEEP_HANDLED = 200
 
@@ -92,7 +97,9 @@ def parse_role_block(content: str) -> dict | None:
         if "=" not in token:
             return None
         key, value = token.split("=", 1)
-        if key not in ROLE_KEYS or not value or key in runners:
+        if key not in ROLE_KEYS + (LEVEL_KEY,) or not value or key in runners:
+            return None
+        if key == LEVEL_KEY and value not in LEVEL_VALUES:
             return None
         runners[key] = value
     return runners or None
@@ -131,7 +138,7 @@ def meta_suffix(origin: str, scope: str) -> str:
 def role_suffix(runners: dict[str, str] | None) -> str:
     if not runners:
         return ""
-    parts = [f"{role}={runners[role]}" for role in ROLE_KEYS if runners.get(role)]
+    parts = [f"{role}={runners[role]}" for role in ROLE_KEYS + (LEVEL_KEY,) if runners.get(role)]
     return f" [{' '.join(parts)}]" if parts else ""
 
 
@@ -153,6 +160,8 @@ def parse_line(line: str) -> dict | None:
     meta_text, origin, scope = extract_trailing_meta(line)
     item = _parse_line(line, meta_text)
     if item is not None:
+        if (item.get("runners") or {}).get(LEVEL_KEY):
+            item["level"] = item["runners"][LEVEL_KEY]
         item["origin"] = origin or "operator"
         if scope:
             item["scope"] = scope
@@ -225,7 +234,9 @@ def parse_role_args(args: list[str]) -> tuple[dict[str, str], set[str]]:
         if "=" not in arg:
             continue
         role, value = arg.split("=", 1)
-        if role not in ROLE_KEYS or not value:
+        if role not in ROLE_KEYS + (LEVEL_KEY,) or not value:
+            continue
+        if role == LEVEL_KEY and value.lower() not in LEVEL_VALUES + ("none",):
             continue
         if value.lower() == "none":
             cleared.add(role)

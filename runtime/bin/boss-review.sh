@@ -49,6 +49,7 @@ review_read_verdict() {
   verdict="$(jq -c --arg change "$change" --arg default_file "$expected" --arg file "$found" '
     {verdict: .verdict,
      findings: (if (.findings | type) == "array" then .findings else [] end),
+     earlier: (if (.earlier | type) == "array" then .earlier else [] end),
      reviewed_sha: (.reviewed_sha // null),
      file: $file,
      change: $change}' "$found" 2>/dev/null)"
@@ -67,7 +68,7 @@ review_write_findings() {
   file="$dir/review-findings.md"
   {
     printf '# Review findings (round %s)\n\n' "$round"
-    printf '%s\n' "$findings_json" | jq -r '.[]? | if type == "string" then "- " + . else "- " + (tostring) end'
+    printf '%s\n' "$findings_json" | jq -r '.[]? | if type == "string" then "- " + . elif type == "object" and (.id // "") != "" then "- [" + .id + "] (" + (.kind // "behaviour") + ") " + (.description // .text // tostring) else "- " + (tostring) end'
   } >"$file" 2>/dev/null || true
 }
 
@@ -117,7 +118,7 @@ review_evidence_stamp() {
 review_worker_turn() {
   local project="$1" change="$2" runner="$3"
   local sha kind agent worker worker_started worker_session worker_wait_sid session_id model_result verdict round window_round findings_json result file md prompt resume_note
-  local prompt_start_ms wait_rc=0 session_source prev_shas prompt_rc=0 stale_file="${4:-}" stale_stamp="" explicit_runner="${5:-}" gate_evidence=""
+  local prompt_start_ms wait_rc=0 session_source prev_shas prompt_rc=0 stale_file="${4:-}" stale_stamp="" explicit_runner="${5:-}" gate_evidence="" details_json=""
   sha="$(git -C "$project" rev-parse HEAD 2>/dev/null || true)"
   [ -n "$sha" ] || sha="unknown"
   kind="$(printf '%s' "$runner" | jq -r '.kind')"
@@ -125,7 +126,7 @@ review_worker_turn() {
   IFS=$'\t' read -r file md <<<"$(review_files_for "$project" "$sha")"
   mkdir -p "$project/reviews" 2>/dev/null || true
   gate_evidence="$(review_gate_evidence_for "$project" "$sha" "$change" 2>/dev/null || true)"
-  prompt="$(review_prompt_for "$change" "$project" "$sha" "${file#"$project"/}" "${md#"$project"/}" "$gate_evidence")"
+  prompt="$(review_prompt_for "$change" "$project" "$sha" "${file#"$project"/}" "${md#"$project"/}" "$gate_evidence" "$(escalation_previous_findings "$project")")"
   resume_note="$(quota_resume_note_for "$project" "review")"
   if [ -n "$resume_note" ]; then prompt="$prompt"$'\n'"$resume_note"; fi
   prompt="$(question_answer_prompt "$project" "$change" review "$prompt" "$runner" || printf '%s' "$prompt")"
@@ -175,8 +176,10 @@ review_worker_turn() {
      [ "$(review_evidence_stamp "$stale_file")" = "$stale_stamp" ]; then
     verdict="$(jq -c '.verdict = "missing" | .findings = []' <<<"$verdict")"
   fi
+  verdict="$(escalation_carry_open "$project" "$verdict")" || return 1
   result="$(printf '%s' "$verdict" | jq -r '.verdict')"
   findings_json="$(printf '%s' "$verdict" | jq -c '.findings // []')"
+  details_json="$(escalation_review_details "$(printf '%s' "$verdict" | jq -c '{findings: (.findings // []), earlier: (.earlier // [])}')")" || details_json='{"findings":[],"earlier":[]}'
   round="$(state_read_json "$project" | jq -r '(.last_review.round // 0) + 1' 2>/dev/null || printf 1)"
   prev_shas="$(state_read_json "$project" | jq -c '.review_window_shas // []' 2>/dev/null || printf '[]')"
   window_round="$(printf '%s' "$prev_shas" | jq -r --arg sha "$sha" 'if index($sha) == null then length + 1 else length end')"
@@ -188,6 +191,8 @@ review_worker_turn() {
       result: $result,
       verdict: $result,
       findings: $findings,
+      details: $details.findings,
+      earlier: $details.earlier,
       reviewer: $reviewer,
       reviewer_runner: $runner,
       model: $model_declared,
@@ -208,7 +213,7 @@ review_worker_turn() {
     | .review_window_shas = (((.review_window_shas // []) + [$sha]) | unique)
     | .updated_at = $at
     | (if (.active | type) == "object" then .active.last_review = .last_review else . end)
-  ' --arg result "$result" --argjson findings "$findings_json" \
+  ' --arg result "$result" --argjson findings "$findings_json" --argjson details "$details_json" \
     --arg reviewer "$(printf '%s' "$runner" | jq -r '.name')" \
     --arg runner "$(printf '%s' "$runner" | jq -r '.name')" \
     --arg model_declared "$(printf '%s' "$runner" | jq -r '.model // empty')" \
@@ -221,12 +226,13 @@ review_worker_turn() {
     --arg sha "$sha" --arg file "$file" --arg md "$md" \
     --argjson round "$round" --argjson window_round "$window_round" --arg at "$(now_iso)" \
     8>&- || true
-  jq -nc --arg verdict "$result" --argjson findings "$findings_json" \
+  jq -nc --arg verdict "$result" --argjson findings "$findings_json" --argjson details "$details_json" \
     --arg file "$(printf '%s' "$verdict" | jq -r '.file // empty')" \
     --arg sha "$sha" --argjson model_result "$model_result" \
     --arg reviewer "$(printf '%s' "$runner" | jq -r '.name')" \
     --argjson round "$round" --argjson window_round "$window_round" \
-    '{verdict: $verdict, result: $verdict, findings: $findings, file: $file,
+    '{verdict: $verdict, result: $verdict, findings: $findings, details: $details.findings,
+      earlier: $details.earlier, file: $file,
       reviewed_sha: $sha, reviewer: $reviewer, round: $round,
       window_round: $window_round,
       model_status: ($model_result.status // "unverifiable"),

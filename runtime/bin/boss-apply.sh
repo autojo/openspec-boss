@@ -5,7 +5,7 @@
 
 record_worker_state() {
   local project="$1" key="$2" worker="$3" runner="$4" role="$5"
-  local started_at started_ms session_id session_source kind full_worker fingerprint
+  local started_at started_ms session_id session_source kind full_worker fingerprint core_fingerprint
   kind="$(printf '%s' "$runner" | jq -r '.kind // empty')"
   started_at="$(printf '%s' "$worker" | jq -r '.started_at // empty')"
   [ -n "$started_at" ] || started_at="$(now_iso)"
@@ -24,13 +24,15 @@ record_worker_state() {
     fi
   fi
   fingerprint="$(runner_config_fingerprint "$runner")"
+  core_fingerprint="$(runner_core_fingerprint "$runner")"
   full_worker="$(printf '%s' "$worker" | jq -c --arg role "$role" --arg started "$started_at" \
-    --argjson started_ms "$started_ms" --arg fingerprint "$fingerprint" \
+    --argjson started_ms "$started_ms" --arg fingerprint "$fingerprint" --arg core "$core_fingerprint" \
     --arg sid "$session_id" --arg src "$session_source" --argjson runner "$runner" '
     . + {role: $role,
          started_at: $started,
          started_ms: $started_ms,
          config_fingerprint: $fingerprint,
+         config_core_fingerprint: $core,
          session_id: (if $sid == "" then null else $sid end),
          session_source: (if $src == "" then null else $src end),
          runner_model: ($runner.model // null),
@@ -55,7 +57,7 @@ record_worker_state() {
 ensure_role_worker() {
   local project="$1" key="$2" role="$3" runner="$4" label="$5" agent="$6" cwd="$7"
   local state existing="" worker="" old_runner old_tab old_pane runner_name kind started_ms started_at
-  local new_fp old_fp
+  local new_fp old_fp old_core new_core raised=0
   runner_name="$(printf '%s' "$runner" | jq -r '.name // empty')"
   kind="$(printf '%s' "$runner" | jq -r '.kind // empty')"
   new_fp="$(runner_config_fingerprint "$runner")"
@@ -66,14 +68,33 @@ ensure_role_worker() {
     old_tab="$(printf '%s' "$existing" | jq -r '.tab_id // empty')"
     old_pane="$(printf '%s' "$existing" | jq -r '.pane_id // empty')"
     old_fp="$(printf '%s' "$existing" | jq -r '.config_fingerprint // empty')"
+    old_core="$(printf '%s' "$existing" | jq -r '.config_core_fingerprint // empty')"
+    new_core="$(runner_core_fingerprint "$runner")"
     if [ "$old_runner" = "$runner_name" ] && [ -n "$old_fp" ] && [ "$old_fp" = "$new_fp" ] \
       && { tab_is_live "$old_tab" || [ -n "$(agent_state_of "$old_pane")" ]; }; then
       worker="$existing"
+    elif [ "$old_runner" = "$runner_name" ] && [ -n "$old_core" ] && [ "$old_core" = "$new_core" ] \
+      && { tab_is_live "$old_tab" || [ -n "$(agent_state_of "$old_pane")" ]; }; then
+      # Only the effort differs: the same session continues with the new effort.
+      local raise_rc=0
+      worker="$(worker_raise_effort "$project" "$key" "$role" "$runner" "$label" "$agent" "$cwd" "$existing")" || raise_rc=$?
+      if [ "$raise_rc" -eq 4 ]; then exit 4; fi
+      if [ "$raise_rc" -eq 0 ]; then
+        raised=1
+        existing="$worker"
+        journal_append "$project" "effort of the $role worker raised to $(runner_effort_value "$runner") in the same session ($(jq -r '.session_id // "session unknown"' <<<"$worker"))"
+      else
+        journal_append "$project" "the $role session cannot continue with the new effort; a fresh worker takes over"
+        worker=""
+        close_tab "$old_tab"
+      fi
     else
       close_tab "$old_tab"
     fi
   fi
-  if [ -n "$worker" ]; then
+  if [ -n "$worker" ] && [ "$raised" -eq 1 ] && [ "$kind" != "opencode" ]; then
+    : # worker_raise_effort recorded the restarted process as the role worker
+  elif [ -n "$worker" ]; then
     if [ "$kind" = "opencode" ] && [ -z "$(worker_opencode_session_id "$worker")" ]; then
       started_ms="$(printf '%s' "$worker" | jq -r '.started_ms // empty')"
       if [ -z "$started_ms" ] || ! printf '%s' "$started_ms" | grep -qE '^[0-9]+$'; then

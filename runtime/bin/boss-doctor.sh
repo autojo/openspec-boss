@@ -101,6 +101,24 @@ cmd_doctor() {
       doctor_add settle_timeout_variable warn "BOSS_AGENT_SETTLE_TIMEOUT_MS has no effect any more; a worker turn has no fixed maximum, set [workers] standstill_min in boss.toml instead"
     fi
     doctor_add limits ok "$limits_desc"
+    local same_model
+    while IFS=$'\t' read -r same_model; do
+      [ -n "$same_model" ] || continue
+      doctor_add "same_model:${same_model%% *}" warn "$same_model; a reviewer that is the builder's own model tends to repeat its blind spots; this does not stop a run, boss doctor changed no file"
+    done < <(printf '%s' "$cfg" | jq -r '
+      . as $c
+      | def model($n): (($c.runners // {})[$n].model // null);
+      def roleview: ($c.roles // {}) as $r
+        | {apply: ($r.apply // null), review: ($r.review // ($c.review // {}).runner // null)};
+      [ ( roleview as $r
+          | if $r.apply != null and $r.review != null and model($r.apply) != null and model($r.apply) == model($r.review)
+            then "roles: apply runner \($r.apply) and review runner \($r.review) use the same model \(model($r.apply))" else empty end ),
+        ( ($c.levels // {}) | to_entries[] | .key as $l | .value as $lv
+          | ($lv.review // roleview.review) as $v
+          | ($lv.apply // [])[] | split("@")[0] as $a
+          | if $v != null and model($a) != null and model($a) == model($v)
+            then "level \($l): apply step \($a) and review runner \($v) use the same model \(model($a))" else empty end )
+      ] | unique | .[]')
 
     local queue_json qchange qrole qrunner queue_valid=1 queue_count=0 queue_issues="" queue_configured="" queue_id
     queue_json="$(queue_list_json "$project")"
@@ -116,7 +134,7 @@ cmd_doctor() {
         queue_valid=0
         queue_issues="${queue_issues}${queue_issues:+, }${qchange}:${qrole}=${qrunner}"
       fi
-    done < <(printf '%s' "$queue_json" | jq -r '.[] | select((.runners // {}) | length > 0) | .change as $c | .runners | to_entries[] | [$c, .key, (.value | tostring)] | @tsv')
+    done < <(printf '%s' "$queue_json" | jq -r '.[] | select((.runners // {}) | length > 0) | .change as $c | .runners | to_entries[] | select(.key != "level") | [$c, .key, (.value | tostring)] | @tsv')
     if [ "$queue_valid" -eq 1 ]; then
       if [ "$queue_count" -eq 0 ]; then
         doctor_add queue_runners ok "no queue runner overrides"

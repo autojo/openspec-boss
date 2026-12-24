@@ -177,4 +177,19 @@ check_contains "plan agent: propose second" "/openspec-propose <change>" "$plan_
 check_contains "plan agent: nothing is open" "Nothing is open." "$plan_agent"
 check_not_contains "plan agent: no legacy opsx" "/opsx-" "$plan_agent"
 
+# Effort-first escalation: the skill grades and explains escalations.
+skill_esc="$(cat "$ROOT/boss/SKILL.md")"; readme_esc="$(cat "$ROOT/README.md")"
+check_contains "docs: skill grading criteria size" "size: few files and one clear step is \`simple\`" "$skill_esc"
+check_contains "docs: skill grading criteria risk" "risk: concurrency, data migration, security" "$skill_esc"
+check_contains "docs: skill grading criteria unclear parts" "unclear parts:" "$skill_esc"
+check_contains "docs: skill grading criteria areas" "affected areas:" "$skill_esc"
+check_contains "docs: skill names the grade command" "boss grade <change> simple|hard --reason <why>" "$skill_esc"
+check_contains "docs: skill raises effort before a new session" "recommend a new session or another model while a higher effort is available" "$(printf '%s' "$skill_esc" | tr '\n' ' ' | sed 's/  */ /g')"
+check_contains "docs: skill keeps the session before a new one" "more effort in the same worker session" "$(printf '%s' "$skill_esc" | tr '\n' ' ' | sed 's/  */ /g')"
+check_contains "docs: skill tells the operator about a raise" "Tell the operator briefly about each raise" "$skill_esc"
+check_contains "docs: skill overrule command" "boss escalation overrule --reason <why>" "$skill_esc"
+check_contains "docs: readme levels" "### Levels, grading and escalation" "$readme_esc"
+check_contains "docs: readme never uses /effort" "\`/effort\` and \`/model\` are never used" "$readme_esc"
+check_contains "docs: readme default review rounds" "| \`max_review_rounds\` | \`10\` |" "$readme_esc"
+
 finish_case

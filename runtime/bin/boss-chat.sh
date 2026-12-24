@@ -168,7 +168,7 @@ chat_request_message() {
   if [ "$kind" = "worker_question" ]; then
     msg_kind="worker_question"
     key="questions:$(jq -r '[.context.questions[].id] | join(",")' <<<"$req")"
-    text="$(jq -r '"The \(.phase // "") worker asks:\n" + ([.context.questions[] |
+    text="$(jq -r '(if (.context.questions[0].what // "") == "escalation" then "The boss asks about the change:\n" else "The \(.phase // "") worker asks:\n" end) + ([.context.questions[] |
       "\(.id) [\(.category)] \(.question)" +
       ([.options | to_entries[] | "\n  \(.key + 1). \(.value)"] | join("")) +
       "\n  Recommendation: \(.recommendation // "none")"] | join("\n"))' <<<"$req")"
@@ -802,7 +802,7 @@ parked_ready_change() {
 }
 
 # State that belongs to one change and travels with it while it is parked.
-PARK_KEYS='["phase","branch","base_branch","started_at","phase_started_at","change_runners","workers","worker","review_worker","plan_worker","apply_fix_rounds","review_window_shas","budget_overrides","pending_fix","resume_dispatch","review_checkpoint","last_test","last_review","review_last","model","model_pin","derived_from_goal","active","unattended_budget","worker_turn","plan"]'
+PARK_KEYS='["phase","branch","base_branch","started_at","phase_started_at","change_runners","workers","worker","review_worker","plan_worker","apply_fix_rounds","review_window_shas","budget_overrides","pending_fix","resume_dispatch","review_checkpoint","last_test","last_review","review_last","model","model_pin","derived_from_goal","active","unattended_budget","worker_turn","plan","escalation"]'
 
 # queue_file_set_aside <project> <copy> -- the queue belongs to the checkout,
 # not to a branch: keep its text and make the tracked file clean for a switch.
@@ -906,7 +906,7 @@ state_clear_active_change() {
     .active_change = null | .phase = null | .branch = null | .base_branch = null | .active = null
     | .change_runners = null | .workers = {} | .worker = null | .review_worker = null | .plan_worker = null
     | .apply_fix_rounds = 0 | .review_window_shas = [] | .budget_overrides = {} | .pending_fix = null
-    | .resume_dispatch = null | .review_checkpoint = null | .quota_resume = null | .phase_started_at = null
+    | .resume_dispatch = null | .review_checkpoint = null | .quota_resume = null | .phase_started_at = null | .escalation = null
     | .worker_turn = null | .derived_from_goal = false'
 }
 
@@ -974,7 +974,7 @@ summary_store() {
   commits="$(git -C "$project" log --reverse --format='%h%x09%s' "$base_before..$(jq -r '.commit // "HEAD"' <<<"$result")" 2>/dev/null |
     jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {sha: .[0], subject: .[1]})')"
   summary="$(jq -nc --arg change "$change" --arg implements "$implements" --argjson commits "${commits:-[]}" \
-    --argjson tasks "$open_tasks" --argjson result "$result" --argjson s "$state" --arg at "$(now_iso)" \
+    --argjson tasks "$open_tasks" --argjson result "$result" --argjson s "$state" --argjson esc "$(escalation_summary_json "$state")" --arg at "$(now_iso)" \
     --argjson now "$(date +%s)" --argjson started "$(($(iso_to_ms "$(jq -r '.started_at // empty' <<<"$state")" 2>/dev/null || printf 0) / 1000))" '
     ($s.last_review // {}) as $r
     | {change: $change, finished_at: $at, started_at: $s.started_at,
@@ -984,8 +984,10 @@ summary_store() {
        tests: (if $s.last_test == null then null else
          ($s.last_test | {result, count, failed, command, log, tested_sha}) end),
        review: {result: ($r.result // "skipped"), rounds: ($r.round // 0), reviewer: ($r.reviewer // null)},
+       escalation: $esc,
        open_notes: ([$tasks[] | "open task: " + .]
          + (if ($r.result // "") == "findings" then [$r.findings[]? | "review finding: " + tostring] else [] end)
+         + [($esc.accepted_cosmetic // [])[] | .findings[]? | "accepted \(.kind // "cosmetic") finding: " + (.text // tostring)]
          + [($s.questions // [])[] | select(.change == $change and .answer == null) | "unanswered question: " + .question]),
        decisions: ([($s.questions // [])[] | select(.change == $change and .answer != null)
            | {id, category, question, choice: .answer.choice, source: .answer.source, reason: .answer.reason, at: .answer.answered_at}]
@@ -1006,6 +1008,11 @@ summary_text() {
     "Commits:", (.commits[]? | "  \(.sha) \(.subject)"),
     (if .tests then "Tests: \(.tests.result), \(.tests.count // 0) executed, \(.tests.failed // 0) failed" else "Tests: none recorded" end),
     "Review: \(.review.result), \(.review.rounds) round(s)",
+    (if .escalation then "Level: \(.escalation.level // "none") (\(.escalation.origin // "?"): \(.escalation.reason // ""))" else empty end),
+    (.escalation.steps[]? | "Escalation: \(.type) in round \(.round): \(.reason)" +
+      (if .from and .to and (.type == "raise" or .type == "handover")
+       then " (from \(.from.runner // "?")" + (if (.from.effort // "") != "" then "@\(.from.effort)" else "" end)
+         + " to \(.to.runner // "?")" + (if (.to.effort // "") != "" then "@\(.to.effort)" else "" end) + ")" else "" end)),
     (if (.open_notes | length) > 0 then "Open notes:", (.open_notes[] | "  - \(.)") else "Open notes: none" end),
     (if (.decisions | length) > 0 then "Decisions:", (.decisions[] |
       "  - \(.question): \(.choice) (source \(.source)" + (if .reason then ", reason: \(.reason)" else "" end) + ")")
