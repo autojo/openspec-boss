@@ -7,6 +7,8 @@
 - Two projects may work on changes with the same name at the same time: Herdr
   agent names count for the whole machine, so the second worker gets a name of
   its own instead of failing with `agent_name_taken`.
+- A new OpenCode session may take 15 s (was 3 s) to be listed before its worker
+  counts as unverifiable; a loaded small machine needs more than 3 s.
 - `boss.toml` accepts an optional `[parallel]` table (`max_changes`, `setup`,
   `worktree_dir`); invalid values fail with `invalid_parallel_config`.
 - Parallel changes in worktrees ("lanes"): a change built beside others runs in
