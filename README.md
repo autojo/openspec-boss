@@ -1018,6 +1018,11 @@ outside the checkout (`~/.local/state/openspec-boss/worktrees/<project>-<hash>/<
 or `[parallel] worktree_dir`); the checkout stays free for you. With a limit of
 1 and no lane nothing of this runs.
 
+Claude Code asks once whether you trust a new project folder. Answer it yourself
+in the checkout before the first run (start `claude` there once); the worktrees
+of a trusted checkout are trusted too. Without it a Claude worker cannot start
+and the boss reports `prompt_failed`.
+
 - **Lane.** A worktree is a *lane*: the unchanged loop with the worktree as its
   project. Its `.boss` is a link to `<checkout>/.boss/changes/<change>/` (state,
   locks, stop file, requests) and its `boss.toml` a link to the file of the
