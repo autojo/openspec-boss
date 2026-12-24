@@ -361,6 +361,7 @@ if isinstance(data, dict):
         workers.setdefault("long_turn_notice_min", 120)
         workers.setdefault("leftover_job_grace_min", 10)
         workers.setdefault("read_failure_min", 5)
+        workers.setdefault("plan_ahead", True)
     # Keys of the removed boss agent are ignored; boss doctor names them.
     data.pop("agent", None)
     if isinstance(data.get("roles"), dict):
@@ -572,8 +573,10 @@ validate_config_json() {
         else
           ($c.workers | to_entries[]
            | .key as $k | .value as $v
-           | if ($k | IN("standstill_min", "long_turn_notice_min", "leftover_job_grace_min", "read_failure_min") | not) then
-               bad("invalid_workers_config"; "unknown workers setting \($k); use standstill_min, long_turn_notice_min, leftover_job_grace_min or read_failure_min")
+           | if ($k | IN("standstill_min", "long_turn_notice_min", "leftover_job_grace_min", "read_failure_min", "plan_ahead") | not) then
+               bad("invalid_workers_config"; "unknown workers setting \($k); use standstill_min, long_turn_notice_min, leftover_job_grace_min, read_failure_min or plan_ahead")
+             elif $k == "plan_ahead" then
+               (if ($v | type) != "boolean" then bad("invalid_workers_config"; "workers.plan_ahead must be true or false") else empty end)
              elif (($v | type) != "number" or $v < 1 or ($v | floor) != $v) then
                bad("invalid_workers_config"; "workers.\($k) must be a positive integer number of minutes")
              else empty end)
@@ -1708,20 +1711,41 @@ plan_prompt_for() {
   fi
   printf '%s %s\n' "$explore" "$scope"
   [ -n "$body" ] && printf '%s\n' "$body"
-  printf 'Explore the change. Raise every open question with boss ask, each with a recommendation, and wait for the answers.\n'
-  worker_question_instruction "$scope"
-  printf 'Then run %s %s and write the proposal, design, specs and tasks.\n' "$propose" "$scope"
+  explore_turn_text "$scope"
+  printf 'This session was started by hand. Once your questions are answered here, you will be asked to run %s %s.\n' "$propose" "$scope"
+}
+
+# explore_turn_text <change> -- what the explore turn must and must not do.
+explore_turn_text() {
+  local change="$1"
+  printf 'This is the explore turn of the planning of change "%s". Nobody replies in this session, so do not wait for a conversation partner.\n' "$change"
+  printf 'Do not write code and do not write the change artifacts in this turn; the propose turn follows in this session. Only write inside openspec/changes/%s/ and never touch other changes under openspec/changes/.\n' "$change"
+  worker_question_instruction "$change"
+  printf 'End your turn with your questions (raised with boss ask), or with the sentence "Nothing is open." when no question is left. Do not end it any other way.\n'
 }
 
 explore_prompt_for() {
-  local kind="$1" change="$2" explore propose
+  local kind="$1" change="$2" explore
   explore="$(engine_command "$kind" explore)" || return 1
-  propose="$(engine_command "$kind" propose)" || return 1
   printf '%s %s\n' "$explore" "$change"
-  printf 'Explore the change "%s" in this project and create or update its OpenSpec artifacts.\n' "$change"
-  printf 'Write openspec/changes/%s/proposal.md, specs/<capability>/spec.md, design.md and tasks.md using %s %s.\n' "$change" "$propose" "$change"
-  printf 'Do not implement code in this turn; only the change artifacts belong to the exploration.\n'
-  worker_question_instruction
+  printf 'Explore the change "%s" in this project: read its goal, specs and archive and settle what is open.\n' "$change"
+  explore_turn_text "$change"
+}
+
+# propose_prompt_for <kind> <change> [<answers-text>] [<handover>] -- the propose
+# turn. It starts with the propose skill; the answers of the explore turn follow.
+propose_prompt_for() {
+  local kind="$1" change="$2" answers="${3:-}" handover="${4:-}" propose
+  propose="$(engine_command "$kind" propose)" || return 1
+  printf '%s %s\n' "$propose" "$change"
+  printf 'Propose the change "%s": write openspec/changes/%s/proposal.md, specs/<capability>/spec.md, design.md and tasks.md. This is the propose turn after the explore turn of this planning; nobody replies in this session.\n' "$change" "$change"
+  if [ -n "$handover" ]; then
+    printf 'This is a new session: the explore turn of an earlier session is gone. Read the goal, the specs and the existing files of the change before you write.\n'
+  fi
+  if [ -n "$answers" ]; then printf '%s\n' "$answers"; fi
+  printf 'Do not implement code; only the change artifacts belong to planning. Only write inside openspec/changes/%s/ and never touch other changes under openspec/changes/.\n' "$change"
+  worker_question_instruction "$change"
+  printf 'End your turn when all four artifacts are written.\n'
 }
 
 acceptance_suite_instruction() {
@@ -1754,6 +1778,23 @@ compose_apply_prompt() {
 compose_explore_prompt() {
   local kind="$1" change="$2"
   explore_prompt_for "$kind" "$change"
+}
+
+# plan_answers_text <project> <change> -- the answers to the questions that the
+# explore turn raised, each with its source; empty without any.
+plan_answers_text() {
+  local project="$1" change="$2" answered
+  answered="$(state_read_json "$project" | jq -c --arg c "$change" '
+    [(.questions // [])[] | select(.change == $c and .what == "explore" and .answer != null and .delivered_at == null)]')"
+  [ "$answered" != "[]" ] || return 0
+  printf 'The questions of the explore turn were answered. Use these answers; they come with their sources:\n'
+  jq -r '.[] | "\nQuestion \(.id): \(.question)\nAnswer (\(.answer.source)): \(.answer.choice)" +
+    (if (.answer.reason // "") != "" then "\nReason: \(.answer.reason)" else "" end)' <<<"$answered"
+}
+
+compose_propose_prompt() {
+  local project="$1" kind="$2" change="$3" handover="${4:-}"
+  propose_prompt_for "$kind" "$change" "$(plan_answers_text "$project" "$change")" "$handover"
 }
 
 compose_test_fix_prompt() {
@@ -3392,10 +3433,14 @@ turn_expect_json() {
   local project="$1" what change dir
   [ -n "$project" ] && [ -f "$(state_file_for "$project")" ] || { printf '{"expect_result":false}\n'; return 0; }
   what="$(state_read_json "$project" | jq -r '.worker_turn.what // empty' 2>/dev/null || true)"
-  change="$(state_read_json "$project" | jq -r '.active_change // .active.change // empty' 2>/dev/null || true)"
+  change="$(state_read_json "$project" | jq -r '.worker_turn.change // .active_change // .active.change // empty' 2>/dev/null || true)"
   dir="$project/openspec/changes/$change"
   case "$what" in
     explore)
+      # The explore turn ends with questions or with the statement that nothing is open.
+      printf '{"expect_result":true,"result_present":false,"accept_nothing_open":true}\n'
+      ;;
+    propose|recheck)
       jq -nc --argjson r "$(artifacts_ready_json "$project" "$change" | jq -c '.ready')" '{expect_result: true, result_present: $r}'
       ;;
     apply)
@@ -3411,6 +3456,35 @@ turn_expect_json() {
       ;;
     *) printf '{"expect_result":false}\n' ;;
   esac
+}
+
+# skill_name_for <kind> <explore|propose> -- the skill name behind the spelling.
+skill_name_for() {
+  local spelled
+  spelled="$(engine_command "$1" "$2")" || return 1
+  printf '%s\n' "${spelled#[/\$]}"
+}
+
+# skill_proof_for <kind> <session-id> <since-ms> <skill> -- verified when the
+# harness record shows that the skill ran in the turn that began at <since-ms>,
+# not_run when the record is readable and does not, and unverifiable when there
+# is no readable record. A mention in reasoning or in the prompt is not proof.
+skill_proof_for() {
+  local kind="$1" sid="$2" since="${3:-0}" skill="$4" res="" msgs=""
+  case "$since" in ''|*[!0-9]*) since=0 ;; esac
+  since=$(( since > 2000 ? since - 2000 : 0 ))
+  case "$kind" in
+    claude|codex)
+      res="$(python3 "$(boss_turn_py)" skills-read "$kind" "$sid" --since-ms "$since" </dev/null 2>/dev/null || true)"
+      ;;
+    opencode)
+      if [ -n "$sid" ] && msgs="$(opencode_session_messages_json "$sid" "$since" 2>/dev/null)"; then
+        res="$(python3 "$(boss_turn_py)" skills opencode --since-ms "$since" <<<"$msgs" 2>/dev/null || true)"
+      fi
+      ;;
+  esac
+  [ -n "$res" ] || { printf 'unverifiable\n'; return 0; }
+  python3 "$(boss_turn_py)" skill-proof "$skill" <<<"$res" 2>/dev/null || printf 'unverifiable\n'
 }
 
 # turn_record_children <project> <pids-json> -- remember the child processes
@@ -4759,7 +4833,7 @@ operator_request_actionable() {
     tests_failed|review_findings|prompt_failed|worker_settle_unavailable|\
     worker_settle_timeout|standstill|dialog_open|crashed|model_mismatch|dirty_workspace|snapshot_error|\
     archive_failed|artifacts_missing|review_unverifiable|test_recovery_required|\
-    commit_failed|worker_question) return 0 ;;
+    commit_failed|worker_question|plan_failed) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -4892,6 +4966,7 @@ operator_request_choices_json() {
     crashed) retry_desc="After checking why the worker ended without finishing (see the last output), record retry and run boss resume to retry the paused phase." ;;
     snapshot_error) retry_desc="After fixing the working-tree snapshot error, record retry and run boss resume to retry the paused phase." ;;
     archive_failed) retry_desc="After fixing the archive error, record retry and run boss resume to retry the archive phase." ;;
+    plan_failed) retry_desc="After dealing with the cause named above (decide on the files, correct the plan or answer the open points), record retry and run boss resume to run the planning turn again." ;;
     artifacts_missing) retry_desc="After creating or updating the missing change artifacts, record retry and run boss resume to retry the paused phase." ;;
     review_unverifiable) retry_desc="After fixing the reviewer or review verdict output, record retry and run boss resume to retry the review phase." ;;
     test_recovery_required) retry_desc="After confirming the previous test and its descendants have exited, record retry and resume the test phase." ;;
@@ -5242,11 +5317,58 @@ queue_list_json() {
   py="$(boss_state_py)" || { printf '[]\n'; return 0; }
   python3 "$py" queue-list "$project" 2>/dev/null || printf '[]\n'
 }
-queue_next_change() {
+queue_candidates_json() {
   local project="$1" py
-  py="$(boss_state_py)" || return 1
-  python3 "$py" queue-next "$project" 2>/dev/null || true
+  py="$(boss_state_py)" || { printf '[]\n'; return 0; }
+  python3 "$py" queue-candidates "$project" 2>/dev/null || printf '[]\n'
 }
+
+# queue_next_change <project> -- the change that runs next: the operator's
+# entries before the derived ones, and not an incomplete draft of the operator
+# that nobody asked the boss to plan (see plan_held_back).
+queue_next_change() {
+  local project="$1" change
+  while IFS= read -r change; do
+    [ -n "$change" ] || continue
+    if plan_held_back "$project" "$change"; then continue; fi
+    printf '%s\n' "$change"
+    return 0
+  done < <(queue_candidates_json "$project" | jq -r '.[]' 2>/dev/null)
+  return 0
+}
+
+# plan_missing_artifacts <project> <change> -- names of the missing artifacts.
+plan_missing_artifacts() {
+  artifacts_ready_json "$1" "$2" | jq -r '[to_entries[] | select(.key | IN("proposal", "specs", "design", "tasks")) | select(.value == false) | .key] | join(", ")'
+}
+
+# plan_held_back <project> <change> -- true for a change of the operator whose
+# files exist but are incomplete, as long as the boss did not plan it itself and
+# nobody asked for it ("boss queue plan"). The operator may still be writing it.
+# The chat session is told once.
+plan_held_back() {
+  local project="$1" change="$2" origin state missing
+  [ -d "$project/openspec/changes/$change" ] || return 1
+  artifacts_ready "$project" "$change" && return 1
+  origin="$(queue_list_json "$project" | jq -r --arg c "$change" '[.[] | select(.change == $c)] | first | .origin // "operator"')"
+  [ "$origin" = "operator" ] || return 1
+  [ -f "$(state_file_for "$project")" ] || return 1
+  state="$(state_read_json "$project")"
+  jq -e --arg c "$change" '((.planned_changes // []) | index($c)) != null or ((.plan_requested // []) | index($c)) != null' <<<"$state" >/dev/null 2>&1 && return 1
+  missing="$(plan_missing_artifacts "$project" "$change")"
+  chat_message_add "$project" plan_incomplete "$change" \
+    "The change $change of the operator is incomplete (missing: ${missing:-unknown}). The boss does not start it while the operator may still be writing it." \
+    "Ask the operator whether the boss should plan it further; then run: boss queue plan $change" "" "plan-incomplete:$change" || true
+  return 0
+}
+
+# plan_request <project> <change> -- the operator wants the boss to plan a
+# change that was held back.
+plan_request() {
+  state_update "$1" '.plan_requested = (((.plan_requested // []) + [$c]) | unique) | .updated_at = $at' \
+    --arg c "$2" --arg at "$(now_iso)"
+}
+
 queue_add_change() {
   local project="$1" change="$2" status="${3:-pending}" py
   py="$(boss_state_py)" || die_json "missing_dependency" "boss_state.py is missing"
@@ -5269,37 +5391,68 @@ goal_text_of() {
   py="$(boss_state_py)" || return 1
   python3 "$py" goal-get "$project" 2>/dev/null || true
 }
-goal_derived_change() {
+goal_fingerprint() {
   local project="$1" py
   py="$(boss_state_py)" || return 1
-  python3 "$py" goal-derive "$project" 2>/dev/null || true
+  python3 "$py" goal-fingerprint "$project" 2>/dev/null || true
 }
-next_change_for() {
-  local project="$1" next derived
-  next="$(queue_next_change "$project")"
-  if [ -n "$next" ]; then
-    printf '%s\n' "$next"
+
+# goal_reached_reason <project> -- the recorded reason while "goal reached"
+# still holds. It holds only while goal, specs and queue are as they were when
+# the chat session recorded it; a change clears it.
+goal_reached_reason() {
+  local project="$1" rec fp
+  [ -f "$(state_file_for "$project")" ] || return 1
+  rec="$(state_read_json "$project" | jq -c '.goal_reached // empty' 2>/dev/null || true)"
+  [ -n "$rec" ] && [ "$rec" != "null" ] || return 1
+  fp="$(goal_fingerprint "$project")"
+  if [ "$(jq -r '.fingerprint // ""' <<<"$rec")" = "$fp" ] && [ -n "$fp" ]; then
+    jq -r '.reason // ""' <<<"$rec"
     return 0
   fi
-  if [ -n "$(goal_text_of "$project")" ]; then
-    derived="$(goal_derived_change "$project")"
-    if [ -n "$derived" ]; then
-      printf '%s\n' "$derived"
-      return 0
-    fi
-  fi
-  return 0
+  state_update "$project" '.goal_reached = null | .updated_at = $at' --arg at "$(now_iso)" 2>/dev/null || true
+  journal_append "$project" "goal reached state cleared: goal, specs or queue changed"
+  return 1
+}
+
+# goal_waiting_count <project> -- queued changes that wait to run (pending).
+goal_waiting_count() {
+  queue_list_json "$1" | jq -r '[.[] | select(.status == "pending")] | length'
+}
+
+# goal_derive_check <project> -- with a goal and fewer than two waiting changes,
+# ask the chat session once per state to derive further changes. Nothing is
+# asked while "goal reached" holds.
+goal_derive_check() {
+  local project="$1" goal fp waiting
+  goal="$(goal_text_of "$project")"
+  [ -n "$goal" ] || return 0
+  waiting="$(goal_waiting_count "$project")"
+  [ "${waiting:-0}" -lt 2 ] || return 0
+  if goal_reached_reason "$project" >/dev/null; then return 0; fi
+  fp="$(goal_fingerprint "$project")"
+  chat_message_add "$project" derive_changes "" \
+    "The queue holds $waiting waiting change(s) and the project has a goal. Derive further small changes from the goal, the specs, the archive and the parked changes." \
+    "Queue each with: boss queue add <change> --origin derived --scope \"<what it does and which part of the goal it serves>\". If nothing useful is left, record it with: boss goal reached --reason \"<which parts were implemented by which changes>\"" \
+    "" "derive:$fp" || true
+}
+
+next_change_for() {
+  queue_next_change "$1"
 }
 
 # next_change_for_excluding <project> <active-change> [queue] -- next queued change
 # other than the active one; never reports the active change as next.
 next_change_for_excluding() {
-  local project="$1" active="${2:-}" q next
+  local project="$1" active="${2:-}" next
   if [ -n "$active" ]; then
-    q="$(queue_list_json "$project")"
-    next="$(printf '%s' "$q" | jq -r --arg a "$active" '
-      [ .[] | select(.change != $a) | select(.status == "pending" or .status == "active") | .change ] | .[0] // empty')"
-    printf '%s\n' "$next"
+    while IFS= read -r next; do
+      [ -n "$next" ] && [ "$next" != "$active" ] || continue
+      if plan_held_back "$project" "$next"; then continue; fi
+      printf '%s\n' "$next"
+      return 0
+    done < <(queue_candidates_json "$project" | jq -r '.[]' 2>/dev/null)
+    printf '\n'
     return 0
   fi
   if [ "${3:-}" = "queue" ]; then
@@ -5714,13 +5867,40 @@ git_commit_error_text() {
   tail -n 40 "$(state_dir_for "$1")/commit-error.log" 2>/dev/null | tail -c 3000
 }
 
+# git_unstage_foreign_changes <project> <change> -- paths under
+# openspec/changes/<name>/ belong to the change <name>, whichever worker is
+# active. Everything staged there for another change (an operator's change,
+# a change that is planned ahead, another archive entry) leaves the commit.
+git_unstage_foreign_changes() {
+  local project="$1" change="$2" path rest name sub
+  while IFS= read -r -d '' path; do
+    case "$path" in
+      openspec/changes/*) ;;
+      *) continue ;;
+    esac
+    rest="${path#openspec/changes/}"
+    name="${rest%%/*}"
+    if [ "$name" = "archive" ]; then
+      sub="${rest#archive/}"
+      sub="${sub%%/*}"
+      case "$sub" in *"-$change") continue ;; esac
+    elif [ "$name" = "$change" ]; then
+      continue
+    fi
+    git -C "$project" reset -q HEAD -- "$path" >/dev/null 2>&1 || true
+  done < <(git -C "$project" diff --cached --name-only --no-renames -z 2>/dev/null)
+}
+
+# git_commit_all <project> <message> [<change>] -- commit the working tree. With
+# a change, only its own paths under openspec/changes/ are committed.
 git_commit_all() {
-  local project="$1" message="$2" sha err_file
+  local project="$1" message="$2" change="${3:-}" sha err_file
   err_file="$(state_dir_for "$project")/commit-error.log"
   mkdir -p "$(dirname "$err_file")" 2>/dev/null || true
   git -C "$project" add -A -- . >/dev/null 2>&1 || true
   # Project-local boss state and operator config are never committed.
   git -C "$project" reset -q HEAD -- .boss boss.toml >/dev/null 2>&1 || true
+  if [ -n "$change" ]; then git_unstage_foreign_changes "$project" "$change"; fi
   if git -C "$project" diff --cached --quiet >/dev/null 2>&1; then
     git -C "$project" rev-parse HEAD 2>/dev/null || true
     return 0

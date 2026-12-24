@@ -53,7 +53,7 @@ jobs:
           - name: shard-1
             cases: "agent-events chat-inbox docs-contracts orchestrator quota-runtime request-lifecycle turn-outcomes worker-turns"
           - name: shard-2
-            cases: "operator-requests quota-gating surfaces-archive worker-resilience workers-models"
+            cases: "operator-requests planning quota-gating surfaces-archive worker-resilience workers-models"
           - name: shard-3
             cases: "codex-guard opencode-history opencode-model-pin opencode-runtime release-limits supervisor"
           - name: shard-4

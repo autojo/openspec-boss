@@ -439,6 +439,24 @@ pause_change() {
   return 0
 }
 
+# plan_failed_pause <project> <change> <kind> <reason> <detail> -- planning
+# stopped for something the chat session has to look at: the skill did not run,
+# the explore turn wrote files or had no result, or the plan stays invalid.
+plan_failed_pause() {
+  local project="$1" change="$2" kind="$3" reason="$4" detail="$5" remedy result
+  case "$kind" in
+    skill_not_run) remedy="Look at the plan worker pane; the OpenSpec skill did not start. Fix the worker, then retry." ;;
+    code_written) remedy="The explore turn must not change files outside openspec/changes/$change/. Keep or revert the listed files, then retry." ;;
+    unclear) remedy="The last answer of the plan worker is below. Answer for it, or tell it to raise questions with boss ask or to state that nothing is open, then retry." ;;
+    validation) remedy="openspec validate still rejects the change. Correct the files under openspec/changes/$change/ or decide how it should read, then retry." ;;
+    *) remedy="Look at the plan worker, then retry." ;;
+  esac
+  result="$(jq -nc --arg change "$change" --arg kind "$kind" --arg reason "$reason" --arg detail "$detail" --arg remedy "$remedy" --arg at "$(now_iso)" \
+    '{status: "plan_failed", change: $change, failure: $kind, reason: $reason, at: $at,
+      cause: {worker_output: $detail, remedy: $remedy}}')"
+  pause_change "$project" "because planning of $change failed: $reason" "$result" "$result"
+}
+
 # model_mismatch_detail_text <model-json> -- one-line declared/actual model and
 # effort evidence for model_mismatch pauses, operator requests and status.
 model_mismatch_detail_text() {
@@ -789,7 +807,7 @@ archive_change_and_merge() {
   fi
   queue_set_status "$project" "$change" "done"
   archive_dir="$(ls -d "$project"/openspec/changes/archive/*-"$change" 2>/dev/null | head -n 1 || true)"
-  commit_sha="$(git_commit_all "$project" "chore(openspec): archive $change")" || { printf 'could not commit archive changes for %s: %s' "$change" "$(git_commit_error_text "$project")"; return 1; }
+  commit_sha="$(git_commit_all "$project" "chore(openspec): archive $change" "$change")" || { printf 'could not commit archive changes for %s: %s' "$change" "$(git_commit_error_text "$project")"; return 1; }
   if [ -z "$commit_sha" ]; then
     commit_sha="$(git -C "$project" rev-parse HEAD 2>/dev/null || true)"
   fi
@@ -1008,17 +1026,12 @@ cmd_run() {
         break
       fi
       local next source derived_flag=false
+      goal_derive_check "$project" || true
       next="$(queue_next_change "$project")"
       source="queue"
-      if [ -z "$next" ] && [ -z "$queue_run_id" ]; then
-        if [ -n "$(goal_text_of "$project")" ]; then
-          next="$(goal_derived_change "$project")"
-          source="goal"
-          derived_flag=true
-          if [ -n "$next" ]; then
-            queue_add_change "$project" "$next" pending
-          fi
-        fi
+      if [ "$(queue_list_json "$project" | jq -r --arg c "$next" '[.[] | select(.change == $c)] | first | .origin // "operator"')" = "derived" ]; then
+        source="goal"
+        derived_flag=true
       fi
       if [ -z "$next" ]; then
         outcome="no_next_change"
@@ -1128,6 +1141,7 @@ cmd_run() {
         queue_add_change "$project" "$next" active
       fi
       journal_append "$project" "started change $next from $source on branch $branch (base $base)"
+      goal_derive_check "$project" || true
       event_emit "$project" "change-started" "$next" "explore" "started" "" \
         "started change $next from $source on branch $branch (base $base)" \
         "$(jq -nc --arg change "$next" --arg branch "$branch" --arg base "$base" --arg source "$source" \
@@ -1195,23 +1209,48 @@ cmd_run() {
         stop_loop=1
         break
       fi
+      case "$phase" in explore) ;; *) plan_ahead_advance "$project" "$active" || true ;; esac
       case "$phase" in
         explore)
-          local plan_runner model_result gate_rc worker_rc=0 skip_pair skip_runner skip_source
-          if artifacts_ready "$project" "$active" && ! questions_answered "$project" "$active" explore >/dev/null; then
-            skip_pair="$(role_runner_name_and_source "$project" apply "$runner_name" "$active" 2>/dev/null || true)"
-            skip_runner="${skip_pair%%$'\t'*}"
-            skip_source="${skip_pair#*$'\t'}"
-            journal_append "$project" "exploration skipped for $active: change artifacts already present; apply uses ${skip_runner:-unknown} (source ${skip_source:-unknown})"
+          local plan_runner model_result gate_rc worker_rc=0 skip_pair skip_runner skip_source plan_step plan_reps plan_proof
+          local plan_validation plan_val_rc
+          if ! plan_in_progress "$project" "$active"; then
+            plan_ahead_adopt "$project" "$active"
+          fi
+          if ! plan_in_progress "$project" "$active" && plan_ahead_ready "$project" "$active"; then
+            journal_append "$project" "exploration skipped for $active: the plan made ahead is ready"
             event_emit "$project" "exploration-skipped" "$active" "explore" "skipped" "" \
-              "exploration skipped for $active: change artifacts already present" \
-              "$(jq -nc --arg runner "${skip_runner:-}" --arg source "${skip_source:-}" \
-                '{runner: (if $runner == "" then null else $runner end),
-                  source: (if $source == "" then null else $source end)}')" || true
+              "exploration skipped for $active: the plan made ahead is ready" '{"ahead":true}' || true
+            plan_ahead_adopt_done "$project" "$active"
             set_state_phase "$project" apply
             state_update "$project" '.last_result = {status: "exploration_skipped", change: $c, at: $at} | .updated_at = $at' --arg c "$active" --arg at "$(now_iso)"
             continue
           fi
+          # Artifacts that are complete and valid are used as they are, also when the
+          # plan stopped before its propose turn wrote them (the operator finished them).
+          if { ! plan_in_progress "$project" "$active" || { [ "$(plan_step_of "$project" "$active")" = "propose" ] && [ "$(state_read_json "$project" | jq -r '.plan.proof.propose // empty')" != "not_run" ]; }; } \
+             && artifacts_ready "$project" "$active" && ! questions_answered "$project" "$active" explore >/dev/null; then
+            plan_validation="$(plan_validate "$project" "$active")" && plan_val_rc=0 || plan_val_rc=$?
+            if [ "$plan_val_rc" -eq 0 ]; then
+              skip_pair="$(role_runner_name_and_source "$project" apply "$runner_name" "$active" 2>/dev/null || true)"
+              skip_runner="${skip_pair%%$'\t'*}"
+              skip_source="${skip_pair#*$'\t'}"
+              journal_append "$project" "exploration skipped for $active: change artifacts already present; apply uses ${skip_runner:-unknown} (source ${skip_source:-unknown})"
+              event_emit "$project" "exploration-skipped" "$active" "explore" "skipped" "" \
+                "exploration skipped for $active: change artifacts already present" \
+                "$(jq -nc --arg runner "${skip_runner:-}" --arg source "${skip_source:-}" \
+                  '{runner: (if $runner == "" then null else $runner end),
+                    source: (if $source == "" then null else $source end)}')" || true
+              if plan_in_progress "$project" "$active"; then plan_update "$project" "$active" '.done = true | .step = "done"' || true; fi
+              set_state_phase "$project" apply
+              state_update "$project" '.last_result = {status: "exploration_skipped", change: $c, at: $at} | .updated_at = $at' --arg c "$active" --arg at "$(now_iso)"
+              continue
+            fi
+            # Complete but not valid: one correction turn starts the plan.
+            plan_update "$project" "$active" '.step = "correct" | .validation_errors = $plan_errors' --arg plan_errors "$plan_validation" || true
+            journal_append "$project" "change $active has all artifacts but openspec validate rejects it; planning starts with a correction"
+          fi
+          plan_step="$(plan_step_of "$project" "$active")"
           plan_runner="$(resolve_role_runner "$project" plan "" "$active")" || exit 1
           quota_preflight_for_runner "$project" "$plan_runner" "pre_start" "$active" "explore"
           gate_rc=$?
@@ -1235,8 +1274,14 @@ cmd_run() {
             stop_loop=1
             break
           fi
-          questions_mark_delivered "$project" "$active" explore
-          if turn_raised_question "$project" "$active"; then continue; fi
+          case "$plan_step" in
+            propose|correct|recheck) questions_mark_delivered "$project" "$active" explore; questions_mark_delivered "$project" "$active" propose ;;
+          esac
+          if turn_raised_question "$project" "$active"; then
+            # The answers reach the worker with the propose turn.
+            case "$plan_step" in explore|clarify) plan_set_step "$project" "$active" propose ;; esac
+            continue
+          fi
           quota_post_turn_gate "$project" "$(quota_runner_kind "$plan_runner")" "$active" "explore"
           gate_rc=$?
           if [ "$gate_rc" -eq 2 ]; then
@@ -1261,6 +1306,53 @@ cmd_run() {
             break
           fi
           if [ "$gate_rc" -eq 3 ]; then continue; fi
+          # The skill of the turn must really have run.
+          plan_proof="$(state_read_json "$project" | jq -r --arg s "$plan_step" '.plan.proof[$s] // ""')"
+          if [ "$plan_proof" = "not_run" ]; then
+            plan_reps="$(state_read_json "$project" | jq -r --arg s "$plan_step" '.plan.repeats[$s] // 0')"
+            if [ "$plan_reps" -lt 1 ]; then
+              plan_update "$project" "$active" '.repeats[$plan_step] = 1' --arg plan_step "$plan_step" || true
+              journal_append "$project" "the skill of the $plan_step turn for $active did not run; repeating the turn once"
+              continue
+            fi
+            plan_failed_pause "$project" "$active" skill_not_run "the skill of the $plan_step turn for $active did not run, also not in the repeated turn" \
+              "$(state_read_json "$project" | jq -r '.last_turn.detail.last_answer // ""')" && outcome="plan_failed" || outcome="${PAUSE_OUTCOME:-stopped}"
+            stop_loop=1
+            break
+          fi
+          case "$plan_step" in
+            explore|clarify)
+              local plan_verdict plan_files
+              plan_files="$(state_read_json "$project" | jq -r '(.active.owned_paths // []) | join(", ")')"
+              if [ -n "$plan_files" ]; then
+                plan_failed_pause "$project" "$active" code_written "the explore turn for $active changed files outside the planning area: $plan_files" "$plan_files" \
+                  && outcome="plan_failed" || outcome="${PAUSE_OUTCOME:-stopped}"
+                stop_loop=1
+                break
+              fi
+              plan_verdict="$(plan_explore_verdict "$project" "$active")"
+              case "$plan_verdict" in
+                nothing_open|unverifiable)
+                  [ "$plan_verdict" = "unverifiable" ] && plan_update "$project" "$active" '.proof.explore_result = "unverifiable"' >/dev/null 2>&1 || true
+                  journal_append "$project" "explore turn for $active ended: ${plan_verdict//_/ }; starting the propose turn"
+                  plan_set_step "$project" "$active" propose
+                  ;;
+                *)
+                  plan_reps="$(state_read_json "$project" | jq -r '.plan.repeats.result // 0')"
+                  if [ "$plan_reps" -lt 1 ]; then
+                    plan_update "$project" "$active" '.repeats.result = 1 | .step = "clarify"' || true
+                    journal_append "$project" "explore turn for $active ended without a clear result; asking once"
+                  else
+                    plan_failed_pause "$project" "$active" unclear "the explore turn for $active ended without questions and without the statement that nothing is open, also when asked again" \
+                      "$(state_read_json "$project" | jq -r '.last_turn.detail.last_answer // ""')" && outcome="plan_failed" || outcome="${PAUSE_OUTCOME:-stopped}"
+                    stop_loop=1
+                    break
+                  fi
+                  ;;
+              esac
+              continue
+              ;;
+          esac
           local guard_rc=0 guard_json guard_settle art art_result timeout_result
           guard_json="$(guard_plan_artifacts "$project" "$active")" || guard_rc=$?
           guard_settle="$(state_read_json "$project" | jq -c '.settle_diagnostic // null' 2>/dev/null || printf null)"
@@ -1293,6 +1385,21 @@ cmd_run() {
             stop_loop=1
             break
           fi
+          # The planned change must be valid before it becomes ready.
+          plan_validation="$(plan_validate "$project" "$active")" && plan_val_rc=0 || plan_val_rc=$?
+          if [ "$plan_val_rc" -ne 0 ]; then
+            plan_reps="$(state_read_json "$project" | jq -r '.plan.rounds // 0')"
+            if [ "$plan_reps" -ge 2 ]; then
+              plan_failed_pause "$project" "$active" validation "openspec validate still rejects $active after two corrections" "$plan_validation" \
+                && outcome="plan_failed" || outcome="${PAUSE_OUTCOME:-stopped}"
+              stop_loop=1
+              break
+            fi
+            plan_update "$project" "$active" '.rounds = ((.rounds // 0) + 1) | .step = "correct" | .validation_errors = $plan_errors' --arg plan_errors "$plan_validation" || true
+            journal_append "$project" "openspec validate rejects $active; the plan session gets the errors (correction $((plan_reps + 1)) of 2)"
+            continue
+          fi
+          plan_update "$project" "$active" '.done = true | .step = "done"' || true
           state_update "$project" '.last_result = {status: "explored", change: $c, at: $at} | .updated_at = $at' --arg c "$active" --arg at "$(now_iso)"
           journal_append "$project" "exploration complete for $active; starting apply"
           event_emit "$project" "exploration-complete" "$active" "explore" "complete" "" \
@@ -1544,7 +1651,7 @@ cmd_run() {
             stop_loop=1
             break
           fi
-          if ! commit_sha="$(git_commit_all "$project" "feat(boss): apply $active")"; then
+          if ! commit_sha="$(git_commit_all "$project" "feat(boss): apply $active" "$active")"; then
             local commit_error commit_result
             commit_error="$(git_commit_error_text "$project")"
             commit_result="$(jq -nc --arg change "$active" --arg e "$commit_error" --arg at "$(now_iso)" \
@@ -1842,13 +1949,10 @@ cmd_run() {
             break
           fi
           close_worker_tabs "$project"
+          plan_ahead_note_archive "$project" "$active" "$base_before" || true
           archived_json="$(printf '%s' "$archived_json" | jq -c --argjson r "$archive_result" '. + [$r]')"
           archived_count=$((archived_count + 1))
-          if [ -n "$queue_run_id" ]; then
-            next_after="$(queue_next_change "$project")"
-          else
-            next_after="$(next_change_for "$project")"
-          fi
+          next_after="$(queue_next_change "$project")"
           budget_overrides_clear_all "$project" "archive"
           state_update "$project" '
             .active_change = null

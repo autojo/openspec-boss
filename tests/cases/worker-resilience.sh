@@ -104,7 +104,8 @@ out="$(HERDR_STUB_WAIT_FAIL_COUNT=1 HERDR_STUB_WAIT_COUNT_FILE="$STUB/ws-wait-co
   run_boss run --project "$P_WS_OK" --once --json)"
 check_eq "worker start retry: finishes" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "worker start retry: two plan tab attempts plus apply" "3" "$(grep -c '^tab create ' "$HERDR_STUB_LOG" || true)"
-check_eq "worker start retry: prompt sent once per worker" "2" "$(grep -c '^agent prompt ' "$HERDR_STUB_LOG" || true)"
+# The plan worker gets two prompts (explore, propose), the apply worker one.
+check_eq "worker start retry: prompts sent only to the ready tab" "3" "$(grep -c '^agent prompt ' "$HERDR_STUB_LOG" || true)"
 check_contains "worker start retry: log records attempt" "worker start for plan-ws-ok failed (attempt 1/2); retrying in 10ms" "$(cat "$TMP/boss.log")"
 check_contains "worker start retry: failed tab closed" "tab close tab-plan-ws-ok" "$(cat "$HERDR_STUB_LOG")"
 

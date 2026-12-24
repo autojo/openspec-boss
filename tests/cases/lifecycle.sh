@@ -181,29 +181,29 @@ serial_status="$(run_boss status --project "$P_SER" --json)"
 check_eq "serial: active change reported" "c1" "$(printf '%s' "$serial_status" | jq -r '.active_change')"
 check_eq "serial: next change skips active" "c2" "$(printf '%s' "$serial_status" | jq -r '.next_change')"
 check_not_contains "serial: next change never active" "c1" "$(printf '%s' "$serial_status" | jq -r '.next_change')"
-# goal-derived change visible in queue when started; --once finishes cleanly
+# The runtime no longer derives a change from the goal (change 3): with a goal
+# and an empty queue it asks the chat session once, and a change that the
+# session queues with origin and scope runs like any other.
 new_stub_state goal
 P_GOAL="$TMP/proj-goal"
 make_project "$P_GOAL"
 printf '# Goal\n\nHarden startup checks\n' >"$P_GOAL/openspec/goal.md"
 out="$(run_boss run --project "$P_GOAL" --once --json)"
-check_contains "goal: derived queue entry visible" "harden-startup-checks" "$(cat "$P_GOAL/openspec/queue.md")"
-check_eq "goal: derived change archived" "1" "$(printf '%s' "$out" | jq -r '.archived | length')"
+check_eq "goal: nothing is derived by the runtime" "no_next_change" "$(printf '%s' "$out" | jq -r '.outcome')"
+check_eq "goal: queue stays empty" "absent" "$([ -f "$P_GOAL/openspec/queue.md" ] && grep -q 'harden-startup-checks' "$P_GOAL/openspec/queue.md" && printf present || printf absent)"
+goal_msgs="$(run_boss inbox --all --project "$P_GOAL" --json)"
+check_eq "goal: the chat session is asked to derive changes once" "1" "$(jq '[.messages[] | select(.kind == "derive_changes")] | length' <<<"$goal_msgs")"
+run_boss run --project "$P_GOAL" --once --json >/dev/null
+check_eq "goal: the request is not repeated for the same state" "1" "$(run_boss inbox --all --project "$P_GOAL" --json | jq '[.messages[] | select(.kind == "derive_changes")] | length')"
+run_boss queue add harden-startup-checks --origin derived --scope "check the start-up files; serves: harden startup" --project "$P_GOAL" >/dev/null
+check_contains "goal: derived entry shows origin and scope" "{derived: check the start-up files; serves: harden startup}" "$(cat "$P_GOAL/openspec/queue.md")"
+out="$(run_boss run --project "$P_GOAL" --once --json)"
+check_eq "goal: queued derived change archived" "1" "$(printf '%s' "$out" | jq -r '.archived | length')"
 check_eq "goal --once: outcome finished" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "goal --once: next_change null" "null" "$(printf '%s' "$out" | jq -r '.next_change // "null"')"
-# goal-only run without --once continues until no concrete next change and
-# must not report a derived next_change alongside no_next_change.
-new_stub_state goal-loop
-P_GOAL_LOOP="$TMP/proj-goal-loop"
-make_project "$P_GOAL_LOOP"
-printf '# Goal\n\nHarden startup checks\n' >"$P_GOAL_LOOP/openspec/goal.md"
-out="$(run_boss run --project "$P_GOAL_LOOP" --json)"
-check_eq "goal loop: one archived" "1" "$(printf '%s' "$out" | jq -r '.archived | length')"
-check_eq "goal loop: outcome no_next_change" "no_next_change" "$(printf '%s' "$out" | jq -r '.outcome')"
-check_eq "goal loop: next_change null" "null" "$(printf '%s' "$out" | jq -r '.next_change // "null"')"
-goal_status="$(run_boss status --project "$P_GOAL_LOOP" --json)"
-check_eq "goal loop: status next_change null" "null" "$(printf '%s' "$goal_status" | jq -r '.next_change // "null"')"
-check_contains "goal loop: queue marked done" "- [x] harden-startup-checks — done" "$(cat "$P_GOAL_LOOP/openspec/queue.md")"
+goal_status="$(run_boss status --project "$P_GOAL" --json)"
+check_eq "goal: status next_change null" "null" "$(printf '%s' "$goal_status" | jq -r '.next_change // "null"')"
+check_contains "goal: queue marked done with its scope" "- [x] harden-startup-checks — done {derived: check the start-up files; serves: harden startup}" "$(cat "$P_GOAL/openspec/queue.md")"
 
 # 11. Stop at safe boundary, lock conflict, resume without duplicate and crash restart.
 new_stub_state stop

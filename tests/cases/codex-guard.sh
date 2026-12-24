@@ -21,10 +21,11 @@ printf '{"type":"session_meta","payload":{"id":"ses-early"},"timestamp":%s}\n' "
 cat >"$STUB/early-hook.sh" <<'EOF'
 #!/usr/bin/env bash
 text="${1:-}"; dir="${2:-}"
-case "$text" in *"Explore the change"*) ;; *) exit 0 ;; esac
+case "$text" in *"Propose the change"*) ;; *) exit 0 ;; esac
 session="$CODEX_EARLY_SESSION"
 change="$(printf '%s\n' "$text" | sed -n 's/.*change "\([^"]*\)".*/\1/p' | head -n 1)"
 [ -n "$change" ] || exit 0
+printf '{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"cat .agents/skills/openspec-propose/SKILL.md"},"timestamp":%s}\n' "$(date +%s%3N)" >>"$session"
 (
   for i in 1 2 3 4 5 6 7 8; do
     sleep 0.15
@@ -103,7 +104,7 @@ printf -- '- [ ] codex-working — pending\n' >"$P_CUW/openspec/queue.md"
 cat >"$STUB/codex-working-hook.sh" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
-  *"Explore the change"*) printf 'working' >"$HERDR_STUB_AGENT_STATUS_FILE" ;;
+  *"Propose the change"*) printf 'working' >"$HERDR_STUB_AGENT_STATUS_FILE" ;;
 esac
 exit 0
 EOF
@@ -130,7 +131,7 @@ STUCK_SESSION="$STUB/codex-stuck/2026/12/22/rollout-ses-stuck.jsonl"
 printf '{"type":"session_meta","payload":{"id":"ses-stuck"},"timestamp":%s}\n' "$(date +%s%3N)" >"$STUCK_SESSION"
 cat >"$STUB/stuck-hook.sh" <<'EOF'
 #!/usr/bin/env bash
-case "${1:-}" in *"Explore the change"*) ;; *) exit 0 ;; esac
+case "${1:-}" in *"Propose the change"*) ;; *) exit 0 ;; esac
 printf 'working' >"$HERDR_STUB_AGENT_STATUS_FILE"
 (
   i=0
@@ -384,7 +385,7 @@ printf -- '- [ ] guard-timeout — pending\n' >"$P_AGT/openspec/queue.md"
 cat >"$STUB/guard-timeout-hook.sh" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
-  *"Explore the change"*) ( sleep 1.5; printf 'working' >"$HERDR_STUB_AGENT_STATUS_FILE" ) >/dev/null 2>&1 & ;;
+  *"Propose the change"*) ( sleep 1.5; printf 'working' >"$HERDR_STUB_AGENT_STATUS_FILE" ) >/dev/null 2>&1 & ;;
 esac
 exit 0
 EOF

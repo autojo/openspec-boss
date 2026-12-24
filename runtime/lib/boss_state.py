@@ -35,6 +35,8 @@ MESSAGE_KINDS = (
     "change_finished",
     "run_failed",
     "queue_empty",
+    "derive_changes",
+    "plan_incomplete",
 )
 INBOX_KEEP_HANDLED = 200
 
@@ -45,6 +47,15 @@ INBOX_KEEP_HANDLED = 200
 TRAILING_ROLE_BLOCK_RE = re.compile(
     r"(?:^|[ \t]+)\[([^\[\]]*)\][ \t]*(?=\|[ \t]*\Z|\Z)"
 )
+# An optional trailing {origin: scope} block shows who queued the change
+# ("operator" when missing, "derived" for changes the session derived from the
+# goal) and what it is about. It is cut off before the status words are read, so
+# a scope can contain any word.
+ORIGINS = ("operator", "derived")
+META_BLOCK_RE = re.compile(
+    r"(?:^|[ \t]+)\{(operator|derived)(?::[ \t]*([^{}]*))?\}[ \t]*(?=\|[ \t]*\Z|\Z)"
+)
+SCOPE_MAX = 160
 STATUS_WORD_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])"
     r"(pending|parked|in[- ]progress|running|started|active|archived|completed|complete|done)"
@@ -97,6 +108,26 @@ def extract_trailing_runners(line: str) -> tuple[str, dict[str, str] | None]:
     return line[:match.start()] + line[match.end():], runners
 
 
+def clean_scope(text: str) -> str:
+    value = re.sub(r"[{}|\r\n\t]+", " ", text or "")
+    value = re.sub(r" +", " ", value).strip()
+    return value[:SCOPE_MAX].rstrip()
+
+
+def extract_trailing_meta(line: str) -> tuple[str, str, str]:
+    match = META_BLOCK_RE.search(line)
+    if not match:
+        return line, "", ""
+    return line[:match.start()] + line[match.end():], match.group(1), (match.group(2) or "").strip()
+
+
+def meta_suffix(origin: str, scope: str) -> str:
+    scope = clean_scope(scope)
+    if origin not in ORIGINS or (origin == "operator" and not scope):
+        return ""
+    return " {" + origin + (": " + scope if scope else "") + "}"
+
+
 def role_suffix(runners: dict[str, str] | None) -> str:
     if not runners:
         return ""
@@ -119,7 +150,17 @@ def status_from_text(text: str) -> str | None:
 
 
 def parse_line(line: str) -> dict | None:
-    parse_text, runners = extract_trailing_runners(line)
+    meta_text, origin, scope = extract_trailing_meta(line)
+    item = _parse_line(line, meta_text)
+    if item is not None:
+        item["origin"] = origin or "operator"
+        if scope:
+            item["scope"] = scope
+    return item
+
+
+def _parse_line(line: str, meta_text: str) -> dict | None:
+    parse_text, runners = extract_trailing_runners(meta_text)
     stripped = parse_text.strip()
     if not stripped or stripped.startswith("#"):
         return None
@@ -296,10 +337,17 @@ def rewrite_queue_line(
     status: str,
     status_explicit: bool,
     runners: dict[str, str],
+    meta: tuple[str, str] | None = None,
 ) -> str:
-    if line.strip().startswith("|"):
-        return rewrite_table_line(line, change, status, status_explicit, runners)
-    return rewrite_list_line(line, change, status, status_explicit, runners)
+    base, old_origin, old_scope = extract_trailing_meta(line)
+    origin, scope = meta if meta is not None else (old_origin, old_scope)
+    if base.strip().startswith("|"):
+        out = rewrite_table_line(base, change, status, status_explicit, runners)
+        suffix = meta_suffix(origin, scope)
+        if suffix and out.rstrip().endswith("|"):
+            return out.rstrip()[:-1].rstrip() + suffix + " |"
+        return out + suffix
+    return rewrite_list_line(base, change, status, status_explicit, runners) + meta_suffix(origin, scope)
 
 
 def read_lines(path: str) -> list[str]:
@@ -341,13 +389,29 @@ def cmd_queue_list(project: str) -> int:
     return 0
 
 
-def cmd_queue_next(project: str) -> int:
+def queue_candidates(project: str) -> list[str]:
+    """Changes that can run next, best first: an active one, then the pending
+    ones of the operator in queue order, then the derived ones. The operator's
+    entries always come before what was derived from the goal."""
     items = queue_items(project)
-    for status in ("active", "pending"):
+    order: list[str] = []
+    for status, origin in (("active", None), ("pending", "operator"), ("pending", "derived")):
         for item in items:
-            if item["status"] == status:
-                print(item["change"])
-                return 0
+            if item["status"] == status and (origin is None or item.get("origin") == origin):
+                order.append(item["change"])
+    return order
+
+
+def cmd_queue_next(project: str) -> int:
+    order = queue_candidates(project)
+    if order:
+        print(order[0])
+    return 0
+
+
+def cmd_queue_candidates(project: str) -> int:
+    json.dump(queue_candidates(project), sys.stdout, separators=(",", ":"))
+    sys.stdout.write("\n")
     return 0
 
 
@@ -370,6 +434,7 @@ def cmd_queue_add(
     status: str = "pending",
     updates: dict[str, str] | None = None,
     cleared: set[str] | None = None,
+    meta: tuple[str, str] | None = None,
 ) -> int:
     if status not in VALID_STATUSES:
         return invalid_status(status)
@@ -391,11 +456,15 @@ def cmd_queue_add(
         status = "pending"
         entry = f"- [ ] {change} — pending"
     entry += role_suffix(runners)
+    if meta is not None:
+        entry += meta_suffix(*meta)
     while lines and lines[-1].strip() == "":
         lines.pop()
     lines.append(entry)
     write_lines(path, lines)
     result = {"change": change, "status": status, "added": True}
+    if meta is not None and meta_suffix(*meta):
+        result["origin"], result["scope"] = meta[0], clean_scope(meta[1])
     if runners:
         result["runners"] = runners
     print(json.dumps(result))
@@ -408,6 +477,7 @@ def cmd_queue_set(
     status: str = "-",
     updates: dict[str, str] | None = None,
     cleared: set[str] | None = None,
+    meta: tuple[str, str] | None = None,
 ) -> int:
     if status not in ("-", "") and status not in VALID_STATUSES:
         return invalid_status(status)
@@ -431,8 +501,12 @@ def cmd_queue_set(
                     runners.pop(role, None)
             final_status = status if status_explicit else item["status"]
             final_runners = runners
+            new_meta = None
+            if meta is not None:
+                new_meta = (meta[0] or item.get("origin", "operator"),
+                            meta[1] if meta[1] else item.get("scope", ""))
             lines[idx] = rewrite_queue_line(
-                line, change, final_status, status_explicit, runners
+                line, change, final_status, status_explicit, runners, new_meta
             )
             changed = True
             break
@@ -448,7 +522,8 @@ def cmd_queue_set(
         final_runners = runners
         box = "x" if final_status == "done" else " "
         state = final_status if final_status in ("done", "active", "parked") else "pending"
-        lines.append(f"- [{box}] {change} — {state}{role_suffix(runners)}")
+        lines.append(f"- [{box}] {change} — {state}{role_suffix(runners)}"
+                     + (meta_suffix(*meta) if meta is not None else ""))
     write_lines(path, lines)
     result = {"change": change, "status": final_status, "updated": True}
     if final_runners:
@@ -490,58 +565,39 @@ def goal_text(project: str) -> str:
     return "\n".join(body if body else headings).strip()
 
 
-def slugify(text: str) -> str:
-    value = text.lower()
-    value = re.sub(r"[^a-z0-9]+", "-", value)
-    value = re.sub(r"-+", "-", value).strip("-")
-    if len(value) > 48:
-        value = value[:48].rstrip("-")
-    return value
-
-
-def derived_change(project: str) -> str:
-    goal = goal_text(project)
-    if not goal:
-        return ""
-    first = goal.splitlines()[0]
-    # Prefer the first sentence/phrase, bounded.
-    first = re.split(r"[.!?]", first, maxsplit=1)[0]
-    slug = slugify(first)
-    if not slug:
-        slug = slugify(goal)
-    if not slug:
-        return ""
-    existing = {item["change"] for item in queue_items(project)}
-    changes_dir = os.path.join(project, "openspec", "changes")
-    archive_dir = os.path.join(changes_dir, "archive")
-    try:
-        existing.update(os.listdir(changes_dir))
-    except OSError:
-        pass
-    try:
-        for name in os.listdir(archive_dir):
-            existing.add(name)
-            # Strip a leading YYYY-MM-DD- archive prefix when comparing.
-            existing.add(re.sub(r"^\d{4}-\d{2}-\d{2}-", "", name))
-    except OSError:
-        pass
-    # A goal produces one concrete derived change per distinct spelling. Once
-    # that change exists (queued, active or archived), the goal is exhausted
-    # until the operator writes a new goal or an exploration adds a new queue
-    # item; never synthesise endless numbered duplicate slugs.
-    for name in existing:
-        if name == slug or re.match(re.escape(slug) + r"-[0-9]+$", name):
-            return ""
-    return slug
-
-
 def cmd_goal_get(project: str) -> int:
     print(goal_text(project))
     return 0
 
 
-def cmd_goal_derive(project: str) -> int:
-    print(derived_change(project))
+def goal_fingerprint(project: str) -> str:
+    """Hash of what decides whether more can be derived: the goal, the specs
+    and the queue. The recorded state "goal reached" holds only while it is
+    unchanged."""
+    import hashlib
+    digest = hashlib.sha1()
+    digest.update(goal_text(project).encode("utf-8"))
+    specs = os.path.join(project, "openspec", "specs")
+    for root, dirs, files in os.walk(specs):
+        dirs.sort()
+        for name in sorted(files):
+            full = os.path.join(root, name)
+            digest.update(os.path.relpath(full, specs).encode("utf-8", "replace"))
+            try:
+                with open(full, "rb") as handle:
+                    digest.update(handle.read())
+            except OSError:
+                pass
+    # Only entries and whether they are finished count: a change that merely
+    # starts or is parked gives nothing new to derive.
+    for item in queue_items(project):
+        state = "done" if item.get("status") == "done" else "open"
+        digest.update(f"{item['change']} {state}\n".encode("utf-8", "replace"))
+    return digest.hexdigest()
+
+
+def cmd_goal_fingerprint(project: str) -> int:
+    print(goal_fingerprint(project))
     return 0
 
 
@@ -679,9 +735,25 @@ def cmd_inbox_mark(project: str, action: str, value: str, ids: list[str]) -> int
     return emit({"changed": changed, "unknown": unknown})
 
 
+def split_meta_args(args: list[str]) -> tuple[list[str], tuple[str, str] | None]:
+    """origin=<operator|derived> and scope=<text> arguments; the rest stays."""
+    rest: list[str] = []
+    origin = ""
+    scope = ""
+    seen = False
+    for arg in args:
+        if arg.startswith("origin=") and arg[7:] in ORIGINS:
+            origin, seen = arg[7:], True
+        elif arg.startswith("scope="):
+            scope, seen = arg[6:], True
+        else:
+            rest.append(arg)
+    return rest, ((origin, scope) if seen else None)
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
-        sys.stderr.write("usage: boss_state.py <queue-list|queue-next|queue-add|queue-set|queue-remove|goal-get|goal-derive|inbox-add|inbox-list|inbox-mark> <project> ...\n")
+        sys.stderr.write("usage: boss_state.py <queue-list|queue-next|queue-add|queue-set|queue-remove|queue-candidates|goal-get|goal-fingerprint|inbox-add|inbox-list|inbox-mark> <project> ...\n")
         return 2
     command = argv[1]
     project = argv[2] if len(argv) > 2 else ""
@@ -692,30 +764,36 @@ def main(argv: list[str]) -> int:
         return cmd_queue_list(project)
     if command == "queue-next":
         return cmd_queue_next(project)
+    if command == "queue-candidates":
+        return cmd_queue_candidates(project)
     if command == "queue-add":
-        updates, cleared = parse_role_args(argv[5:])
+        rest, meta = split_meta_args(argv[5:])
+        updates, cleared = parse_role_args(rest)
         return cmd_queue_add(
             project,
             argv[3],
             argv[4] if len(argv) > 4 else "pending",
             updates,
             cleared,
+            meta,
         )
     if command == "queue-set":
-        updates, cleared = parse_role_args(argv[5:])
+        rest, meta = split_meta_args(argv[5:])
+        updates, cleared = parse_role_args(rest)
         return cmd_queue_set(
             project,
             argv[3],
             argv[4] if len(argv) > 4 else "-",
             updates,
             cleared,
+            meta,
         )
     if command == "queue-remove":
         return cmd_queue_remove(project, argv[3])
     if command == "goal-get":
         return cmd_goal_get(project)
-    if command == "goal-derive":
-        return cmd_goal_derive(project)
+    if command == "goal-fingerprint":
+        return cmd_goal_fingerprint(project)
     if command == "inbox-add":
         return cmd_inbox_add(project, argv[3] if len(argv) > 3 else "")
     if command == "inbox-list":

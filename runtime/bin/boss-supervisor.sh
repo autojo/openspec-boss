@@ -208,16 +208,12 @@ PY
 }
 
 supervisor_has_work() {
-  local project="$1" state="$2" active next derived
+  local project="$1" state="$2" active next
   active="$(printf '%s' "$state" | jq -r '.active_change // .active.change // empty' 2>/dev/null || true)"
   [ -n "$active" ] && return 0
   [ -n "$(parked_ready_change "$project")" ] && return 0
   next="$(queue_next_change "$project" 2>/dev/null || true)"
   [ -n "$next" ] && return 0
-  if [ -n "$(goal_text_of "$project" 2>/dev/null || true)" ]; then
-    derived="$(goal_derived_change "$project" 2>/dev/null || true)"
-    [ -n "$derived" ] && return 0
-  fi
   return 1
 }
 
@@ -228,7 +224,6 @@ supervisor_only_parked() {
   jq -e '((.parked // []) | length) > 0 and (.active_change // "") == ""' <<<"$state" >/dev/null 2>&1 || return 1
   [ -z "$(parked_ready_change "$project")" ] || return 1
   [ -z "$(queue_next_change "$project")" ] || return 1
-  [ "$3" = "queue" ] || [ -z "$(goal_derived_change "$project")" ]
 }
 
 supervisor_extract_result_json() {
@@ -439,6 +434,7 @@ cmd_supervise() {
           ' --arg at "$at" 2>/dev/null || true
           journal_append "$project" "supervisor idle: no active change, pending request, or queued/goal work"
           supervisor_log_append "$project" "idle; watching for queued/goal work"
+          goal_derive_check "$project" || true
           chat_queue_empty_message "$project" || true
           idle_logged=1
         fi

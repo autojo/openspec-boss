@@ -351,4 +351,38 @@ check_contains "late files: adoption journalled" "late files of the late-one wor
 late_run "state_begin_worker_turn $P_LATE"
 check_eq "late files: next worker closes the window" "null" "$(jq -r '.active.last_turn' "$P_LATE/.boss/state.json")"
 
+# 11f. The operator's own change under openspec/changes/ may be written (new) or
+# edited (tracked) while another change runs: the run goes on, the commits take
+# only the running change, and the files stay as the operator left them.
+new_stub_state op-change
+P_OPC="$TMP/proj-op-change"
+make_project "$P_OPC"
+sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OPC/boss.toml"
+mkdir -p "$P_OPC/openspec/changes/op-tracked"
+printf '# Proposal op-tracked\n' >"$P_OPC/openspec/changes/op-tracked/proposal.md"
+git -C "$P_OPC" add openspec/changes
+git -C "$P_OPC" commit -qm "operator change"
+printf -- '- [ ] run-one — pending\n' >"$P_OPC/openspec/queue.md"
+cat >"$STUB/op-hook.sh" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  *"OpenSpec apply workflow"*)
+    mkdir -p "$2/openspec/changes/op-new/specs/core"
+    printf '# Proposal op-new\n' >"$2/openspec/changes/op-new/proposal.md"
+    printf 'operator edit\n' >>"$2/openspec/changes/op-tracked/proposal.md"
+    ;;
+esac
+exit 0
+EOF
+chmod +x "$STUB/op-hook.sh"
+out="$(HERDR_PROMPT_HOOK="$STUB/op-hook.sh" run_boss run --project "$P_OPC" --once --json)"
+check_eq "operator change: the run is not stopped" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
+check_eq "operator change: the running change is archived" "run-one" "$(printf '%s' "$out" | jq -r '.archived[0].change')"
+check_eq "operator change: new files stay uncommitted" "?? openspec/changes/op-new/" "$(git -C "$P_OPC" status --porcelain | grep 'op-new')"
+check_eq "operator change: the edit stays uncommitted" " M openspec/changes/op-tracked/proposal.md" "$(git -C "$P_OPC" status --porcelain | grep 'op-tracked')"
+check_eq "operator change: no commit names it" "0" "$(git -C "$P_OPC" log --name-only --format= | grep -c 'op-new' || true)"
+check_eq "operator change: tracked file only has the operator's edit" "1" "$(git -C "$P_OPC" log --name-only --format= | grep -c 'op-tracked' | awk '{print ($1 == 1) ? 1 : 0}')"
+check_contains "operator change: the edit is kept" "operator edit" "$(cat "$P_OPC/openspec/changes/op-tracked/proposal.md")"
+check_eq "operator change: the archive commit holds the running change" "1" "$(git -C "$P_OPC" log --name-only --format= | grep -c 'archive/.*run-one' | awk '{print ($1 >= 1) ? 1 : 0}')"
+
 finish_case

@@ -1,0 +1,4 @@
+{"type":"event_msg","timestamp":"2026-12-24T04:03:01.012Z","payload":{"type":"task_started"}}
+{"type":"response_item","timestamp":"2026-12-24T04:03:01.494Z","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"<skills_instructions> - openspec-explore: (file: /home/user/.agents/skills/openspec-explore/SKILL.md) - openspec-propose: (file: /home/user/.agents/skills/openspec-propose/SKILL.md)"}]}}
+{"type":"response_item","timestamp":"2026-12-24T04:03:03.515Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}}
+{"type":"event_msg","timestamp":"2026-12-24T04:03:03.519Z","payload":{"type":"task_complete","last_agent_message":"ok"}}

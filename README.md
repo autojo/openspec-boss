@@ -4,8 +4,9 @@ One `boss` skill and one small autonomous loop for OpenSpec projects.
 
 The boss takes an optional short goal (`openspec/goal.md`) and a visible ordered
 queue (`openspec/queue.md`), runs one active OpenSpec change at a time through
-exploration, apply, a hard test gate, optional review, commit and archival, and
-continues until the operator stops it or no next change can be derived. Work
+planning (an explore and a propose turn), apply, a hard test gate, optional
+review, commit and archival, and continues until the operator stops it or the
+chat session finds nothing more to derive from the goal. Work
 happens directly in the project checkout on a `boss/<change>` branch.
 
 `vision` and its planning surface are retired: there is no `vision/SKILL.md`,
@@ -316,6 +317,7 @@ standstill_min = 20
 long_turn_notice_min = 120
 leftover_job_grace_min = 10
 read_failure_min = 5
+plan_ahead = true    # plan the next queued change while one is built (boolean)
 ```
 
 `BOSS_AGENT_SETTLE_TIMEOUT_MS` is no longer read; `boss doctor` warns when it is
@@ -332,8 +334,9 @@ readable stderr notice. Covered stop kinds are `tests_failed`,
 `review_findings`, `prompt_failed`, `worker_settle_unavailable`,
 `worker_settle_timeout`, `standstill`, `dialog_open`, `crashed`, `model_mismatch`, `dirty_workspace`, `snapshot_error`,
 `archive_failed`, `artifacts_missing`, `review_unverifiable`, `commit_failed`
-(a rejected commit, for example by a hook, with its output) and
-`worker_question`. Quota waits,
+(a rejected commit, for example by a hook, with its output),
+`plan_failed` (a planning turn without a clear result, with stray files, without
+its skill or with an invalid result) and `worker_question`. Quota waits,
 operator stops, `no_next_change` and normal phase transitions create no
 request.
 
@@ -441,7 +444,59 @@ diagnostics or unrelated old dirty files do not count as current activity.
 Artifact mtimes, worker activity evidence and the guard outcome are recorded
 in state (`artifact_guard`), the journal, status output and the
 `artifacts_missing` operator request context; complete prewritten changes
-still skip exploration.
+still skip planning.
+
+### Planning
+
+The plan worker plans a change in two turns of one session. The explore
+turn starts with `/openspec-explore <change>` (`$openspec-explore` for Codex),
+tells the worker that nobody replies in the session and that it writes no code
+and no artifacts, and ends with questions raised through `boss ask` or with the
+sentence "Nothing is open.". A turn without either is asked once more and then
+reported to the chat session with the worker's last answer. Files outside
+`openspec/changes/<change>/` that the explore turn changed stop the run with
+`plan_failed`. The propose turn (`/openspec-propose`, `$openspec-propose`) starts
+only after every question has an answer and receives all answers with their
+sources. The state (`plan` in `.boss/state.json`) keeps the step, so a restart
+between the turns goes on where it stopped.
+
+The runtime reads the harness record to check that each skill really ran. It
+records `verified`, `unverifiable` (no readable record; planning continues when
+the artifacts are valid, and the journal says so) or `not_run` (the turn is
+repeated once with a reminder, then the chat session is told). A mention of the
+skill in reasoning or in the prompt is no proof; the invocation must be in the
+record: for Claude Code the typed command or a `Skill` tool call, for Codex a
+tool call that reads the skill's `SKILL.md`, for OpenCode a `skill` tool call.
+Before a planned change becomes ready, `openspec validate` must accept it;
+errors go back to the plan session, and after two corrections the chat session
+receives them.
+
+While a change is built, tested or reviewed, the next queued change is planned
+in a second plan worker (`[workers] plan_ahead = true`, the default; `false`
+plans the next change only after the current one is archived). It writes only
+inside its own change directory, its questions reach the operator while the
+current change continues, and after an archive that touched the capability or a
+file the plan names, its plan session checks the plan before it becomes ready.
+A failed plan made ahead never stops the run; the change is planned the normal
+way when its turn comes.
+
+The operator can write and edit other changes under `openspec/changes/` while
+a change runs. Paths under `openspec/changes/<name>/` belong to the change
+`<name>`: the commits of the running change take only its own paths and the
+archive entry. A complete and valid change in the queue starts with apply;
+an incomplete change of the operator is held back, the chat session is asked
+once whether the boss should plan it (`boss queue plan <change>`).
+
+### Goal and derived changes
+
+The runtime no longer builds a change name from the goal. With a goal and fewer
+than two waiting changes it sends the chat session one `derive_changes` message
+per state of goal, specs and queue. The session reads goal, specs, archive and
+parked changes, queues small changes without an approval step
+(`boss queue add <change> --origin derived --scope "<text>"`), and records
+`boss goal reached --reason "<text>"` when nothing useful is left; the runtime
+asks again only after the goal, the specs or the queue change. The operator's
+own queue entries always run before derived ones.
 
 ### The chat session as boss
 
@@ -462,7 +517,9 @@ with a plain `boss supervise`, is not held back.
 
 **Inbox.** The runtime writes durable messages to `.boss/inbox.jsonl`:
 `worker_question`, `decision_needed`, `standstill`, `change_finished`,
-`run_failed` and `queue_empty`. `boss inbox` prints the unhandled ones, `boss inbox --all` all,
+`run_failed`, `queue_empty`, `derive_changes` (a goal and fewer than two waiting
+changes) and `plan_incomplete` (an incomplete change of the operator is held
+back). `boss inbox` prints the unhandled ones, `boss inbox --all` all,
 `boss inbox --wait` returns as soon as one exists, and
 `boss inbox --ack <message-id>` marks one as handled. How a message wakes the
 session depends on the harness:
@@ -609,7 +666,9 @@ Durable operator inputs inside the project:
 
 - `openspec/goal.md` — optional short, stable goal (not a master plan).
 - `openspec/queue.md` — visible ordered changes with status, for example
-  `- [ ] change-a — pending`. Operator queue items take priority.
+  `- [ ] change-a — pending`. Operator queue items take priority; an entry shows
+  its origin and scope in a trailing block, for example
+  `- [ ] change-b — pending {derived: what it does; serves the goal's part}`.
 
 Queue entries may carry a trailing runner override block for `plan`, `apply`
 and `review`:
@@ -684,10 +743,10 @@ boss events [--tail <n>] [--project <path>] [--json] [--ack]
 boss supervise [--project <path>]
 boss request [--project <path>] [--json]
 boss answer <id> <choice> [--extra-rounds <n>] [--source operator|chat-boss] [--reason <text>] [--project <path>] [--json]
-boss queue [list|next|add <change>|set <change>|remove <change>|run] [--project <path>] [--json]
-boss queue add <change> [--status pending|done|active] [--plan <runner>] [--apply <runner>] [--review <runner>]
-boss queue set <change> [--status pending|done|active] [--plan <runner|none>] [--apply <runner|none>] [--review <runner|none>]
-boss goal [show|set <text>] [--project <path>] [--json]
+boss queue [list|next|add <change>|set <change>|remove <change>|plan <change>|run] [--project <path>] [--json]
+boss queue add <change> [--status pending|done|active] [--plan <runner>] [--apply <runner>] [--review <runner>] [--origin operator|derived] [--scope <text>]
+boss queue set <change> [--status pending|done|active] [--plan <runner|none>] [--apply <runner|none>] [--review <runner|none>] [--origin operator|derived] [--scope <text>]
+boss goal [show|set <text>|reached --reason <text>] [--project <path>] [--json]
 boss journal [--project <path>] [--json] [--tail <n>] [<text>]
 boss dispatch <change> [--project <path>] [--runner <name>] [--note <text>] [--no-wait]
 boss plan start <scope> [--project <path>] [--runner <name>] [--prompt <text>] [--json]
@@ -746,11 +805,12 @@ Removed commands from the old multi-transport surface (`mission`, `job`,
 
 ## The serial change lifecycle
 
-1. Explore: the plan worker creates or updates the change's proposal, specs,
-   design and tasks before apply starts. When the active change already has
-   complete proposal, specs, design and tasks artifacts, the runtime skips
-   exploration and the plan quota check and advances directly to apply;
-   incomplete artifacts still require exploration. No master plan or milestone
+1. Plan: the plan worker explores the change (turn 1), the open questions are
+   answered, and it then proposes the change's proposal, specs, design and tasks
+   (turn 2) before apply starts. When the active change already has complete
+   and valid proposal, specs, design and tasks artifacts, the runtime skips
+   planning and the plan quota check and advances directly to apply;
+   incomplete artifacts still require planning. No master plan or milestone
    document is required.
 2. Apply: the apply worker runs in the project checkout on `boss/<change>`.
    No worktree is created. Only one change is active; a second dispatch is
@@ -784,8 +844,9 @@ Removed commands from the old multi-transport surface (`mission`, `job`,
    green tests suffice and review is skipped.
 5. Archive and continue: the change is archived with `openspec archive`,
    committed, fast-forwarded/merged into the base branch, the `boss/<change>`
-   branch is deleted, queue and journal are updated, and the next queued or
-   goal-derived change starts without an approval gate. With no next change
+   branch is deleted, queue and journal are updated, and the next queued change
+   starts without an approval gate (changes derived from the goal are queued by
+   the chat session). With no next change
    the loop reports idle and waits.
 
 Review reports live under `reviews/<sha>-independent.json` and

@@ -236,4 +236,19 @@ check_eq "queue override unknown: queue run starts no supervisor" "absent" \
 check_eq "queue override unknown: queue run opens no status tab" "0" \
   "$(grep -c 'Boss queue' "$HERDR_STUB_LOG" || true)"
 
+# Origin and scope next to runner overrides (change 3): old lines stay readable.
+new_stub_state queue-origin
+P_QOS="$TMP/proj-queue-origin"
+make_project "$P_QOS"
+printf -- '# Change queue\n\n- [ ] plain — pending\n- [ ] with-runner — pending [apply=claude]\n- [ ] derived-a — pending [apply=claude] {derived: adds the flag; "done" and active are only words}\n| derived-b | pending {derived: table row} |\n' >"$P_QOS/openspec/queue.md"
+qos="$(run_boss queue --project "$P_QOS" --json)"
+check_eq "queue origin: line without a block is the operator's" "operator" "$(printf '%s' "$qos" | jq -r '.queue[] | select(.change == "plain") | .origin')"
+check_eq "queue origin: runner block alone" "claude operator" "$(printf '%s' "$qos" | jq -r '.queue[] | select(.change == "with-runner") | "\(.runners.apply) \(.origin)"')"
+check_eq "queue origin: both blocks" "claude derived" "$(printf '%s' "$qos" | jq -r '.queue[] | select(.change == "derived-a") | "\(.runners.apply) \(.origin)"')"
+check_eq "queue origin: status words in the scope are not read" "pending" "$(printf '%s' "$qos" | jq -r '.queue[] | select(.change == "derived-a") | .status')"
+check_eq "queue origin: table row" "derived table row" "$(printf '%s' "$qos" | jq -r '.queue[] | select(.change == "derived-b") | "\(.origin) \(.scope)"')"
+check_eq "queue origin: the operator's entries are first, then the derived" "plain" "$(run_boss queue next --project "$P_QOS")"
+run_boss queue set derived-a --status active --apply none --project "$P_QOS" >/dev/null
+check_contains "queue origin: a rewrite keeps scope and drops the cleared runner" "- [ ] derived-a — active {derived: adds the flag;" "$(cat "$P_QOS/openspec/queue.md")"
+
 finish_case

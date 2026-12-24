@@ -253,6 +253,7 @@ $(chat_messages_text "$messages")"
 
 CHAT_TICK_AT=0
 CHAT_TICK_GONE=1
+CHAT_DERIVE_AT=0
 # chat_tick <project> -- supervisor hook: deadline answers, delivery and the
 # closed-session check, throttled. Returns 0 while the bound session is gone.
 chat_tick() {
@@ -261,6 +262,10 @@ chat_tick() {
   if [ $((now - CHAT_TICK_AT)) -ge "$(chat_int_env "${BOSS_CHAT_POLL_MS:-}" 3000)" ]; then
     CHAT_TICK_AT="$now"
     questions_apply_deadline "$project" || true
+    if [ $((now - CHAT_DERIVE_AT)) -ge 30000 ]; then
+      CHAT_DERIVE_AT="$now"
+      goal_derive_check "$project" || true
+    fi
     chat_deliver "$project" || true
     if chat_session_gone "$project"; then CHAT_TICK_GONE=0; else CHAT_TICK_GONE=1; fi
   fi
@@ -539,8 +544,11 @@ cmd_ask() {
   state_update "$project" '
     ((.question_seq // 0) + 1) as $n
     | .question_seq = $n
+    | (($q.manual and (.plan_ahead.change // "") == $q.change)) as $ahead
     | ($q + {id: ("q-\($n)-\($q.asked_at_s)"), token: $token, phase: (if $q.manual then "plan" else .phase end),
-             what: (.worker_turn.what // "apply"), role: (.worker_turn.role // "apply")}) as $new
+             ahead: $ahead,
+             what: (if $ahead then (.plan_ahead.step | if . == "explore" or . == "clarify" then "explore" else "propose" end) else (.worker_turn.what // "apply") end),
+             role: (if $ahead then "plan" else (.worker_turn.role // "apply") end)}) as $new
     | .questions = ((.questions // []) + [$new])
     | .updated_at = $q.asked_at
   ' --argjson q "$record" --arg token "$$-$(now_ms)" ||
@@ -687,7 +695,8 @@ answer_question() {
     answer_authority_check "$project" "$id" "$category" "$source" "$reason"
     question_store_answer "$project" "$id" "$resolved" "$source" "$reason" ||
       die_json "state_write_failed" "could not record the answer for question $id in $project"
-    if [ "$(jq -r '.manual' <<<"$q")" = "true" ]; then question_answer_manual "$project" "$id"; fi
+    # A question of a plan made ahead is answered with the propose prompt.
+    if [ "$(jq -r '.manual' <<<"$q")" = "true" ] && [ "$(jq -r '.ahead // false' <<<"$q")" != "true" ]; then question_answer_manual "$project" "$id"; fi
   fi
   q="$(state_read_json "$project" | jq -c --arg id "$id" '.questions[] | select(.id == $id)')"
   if [ "$json_only" -eq 1 ]; then
@@ -756,8 +765,8 @@ chat_other_work_ready() {
   [ -z "$(parked_ready_change "$project")" ] || return 0
   queued="$(next_change_for_excluding "$project" "$active" queue)"
   [ -z "$queued" ] || return 0
-  # A queue run never derives work from the goal.
-  [ -z "${BOSS_QUEUE_RUN_ID:-}" ] && [ -n "$(goal_derived_change "$project")" ]
+  # The runtime derives nothing from the goal; the chat session queues it.
+  return 1
 }
 
 # question_park_due <project> -- true when the active change waits for the
@@ -793,7 +802,7 @@ parked_ready_change() {
 }
 
 # State that belongs to one change and travels with it while it is parked.
-PARK_KEYS='["phase","branch","base_branch","started_at","phase_started_at","change_runners","workers","worker","review_worker","plan_worker","apply_fix_rounds","review_window_shas","budget_overrides","pending_fix","resume_dispatch","review_checkpoint","last_test","last_review","review_last","model","model_pin","derived_from_goal","active","unattended_budget","worker_turn"]'
+PARK_KEYS='["phase","branch","base_branch","started_at","phase_started_at","change_runners","workers","worker","review_worker","plan_worker","apply_fix_rounds","review_window_shas","budget_overrides","pending_fix","resume_dispatch","review_checkpoint","last_test","last_review","review_last","model","model_pin","derived_from_goal","active","unattended_budget","worker_turn","plan"]'
 
 # queue_file_set_aside <project> <copy> -- the queue belongs to the checkout,
 # not to a branch: keep its text and make the tracked file clean for a switch.
@@ -853,7 +862,7 @@ park_active_change() {
   fi
   if [ -z "$cause" ]; then
     queue_file_set_aside "$project" "$copy" || cause="cannot set openspec/queue.md aside"
-    if [ -z "$cause" ] && ! sha="$(git_commit_all "$project" "chore(boss): parked $change (unfinished, waits for an answer)")"; then
+    if [ -z "$cause" ] && ! sha="$(git_commit_all "$project" "chore(boss): parked $change (unfinished, waits for an answer)" "$change")"; then
       cause="the commit was rejected: $(git_commit_error_text "$project")"
       git -C "$project" reset -q >/dev/null 2>&1 || true
     fi

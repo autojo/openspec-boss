@@ -338,7 +338,8 @@ check_eq "queue: first item" "queued-first" "$(printf '%s' "$out" | jq -r '.queu
 check_eq "queue: next picks queued" "queued-first" "$(run_boss queue next --project "$P_STAT")"
 rm -f "$P_STAT/openspec/queue.md"
 out="$(run_boss status --project "$P_STAT" --json)"
-check_eq "status: goal-derived next change" "improve-reliability" "$(printf '%s' "$out" | jq -r '.next_change')"
+# The runtime derives no change name from the goal any more (change 3).
+check_eq "status: a goal alone gives no next change" "null" "$(printf '%s' "$out" | jq -r '.next_change')"
 run_boss goal set "Keep the app fast" --project "$P_STAT" >/dev/null
 check_contains "goal: set writes file" "Keep the app fast" "$(cat "$P_STAT/openspec/goal.md")"
 run_boss journal "first note" --project "$P_STAT" >/dev/null

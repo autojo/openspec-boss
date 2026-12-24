@@ -38,10 +38,6 @@ status_build_json() {
   active_change="$(printf '%s' "$state" | jq -r '.active_change // .active.change // .change // empty')"
   next_change="$(printf '%s' "$queue" | jq -r --arg a "$active_change" '
     [ .[] | select(.change != $a) | select(.status == "pending" or .status == "active") | .change ] | .[0] // empty')"
-  if [ "$supervisor_mode" != "queue" ] && [ -z "$next_change" ] && [ -z "$active_change" ] && [ -n "$goal" ]; then
-    derived="$(goal_derived_change "$project")"
-    next_change="$derived"
-  fi
   if [ "$supervisor_mode" != "queue" ] && [ -z "$next_change" ]; then
     next_change="$(printf '%s' "$state" | jq -r --arg a "$active_change" '
       if (.next_change // "") != "" and (.next_change // "") != $a then .next_change else empty end')"
@@ -53,7 +49,7 @@ status_build_json() {
     [ ! -f "$(stop_file_for "$project")" ] || stopping=true
   fi
   jq -nc --arg project "$project" --argjson cfg "$cfg" --argjson s "$state" \
-    --argjson queue "$queue" --arg goal "$goal" --arg journal_text "$journal_text" \
+    --argjson queue "$queue" --arg goal "$goal" --arg goal_reached "$(goal_reached_reason "$project" 2>/dev/null || true)" --arg journal_text "$journal_text" \
     --arg journal_tail "$journal_tail" --arg next_change "$next_change" \
     --argjson lock_held "$lock_held" --argjson lock_owner "$lock_owner" --argjson stopping "$stopping" --argjson quota "$quota_json" \
     --argjson limits "$limits_json" --argjson effective_limits "$effective_limits_json" \
@@ -145,6 +141,9 @@ status_build_json() {
         settle_diagnostic: ($s.settle_diagnostic // null),
         turn_progress: ($s.turn_progress // null),
         last_turn: ($s.last_turn // null),
+        plan: ($s.plan // null),
+        plan_ahead: ($s.plan_ahead // null),
+        goal_reached: (if $goal_reached == "" then null else {reason: $goal_reached} end),
         artifact_guard: ($s.artifact_guard // null),
         model: ($s.model // $worker.model // null),
         model_pin: ($s.model_pin // $worker.model_pin // null),
@@ -453,6 +452,10 @@ cmd_status() {
      else empty end),
     "next change: \(.next_change // "-")",
     (if .goal != null then "goal: \(.goal)" else "goal: -" end),
+    (if .goal_reached != null then "goal reached: \(.goal_reached.reason)" else empty end),
+    (if .plan != null then "plan: \(.plan.change) step \(.plan.step // "explore")" +
+       (if (.plan.proof // {}) != {} then " (skills: " + ([.plan.proof | to_entries[] | "\(.key) \(.value)"] | join(", ")) + ")" else "" end) else empty end),
+    (if .plan_ahead != null then "planning ahead: \(.plan_ahead.change) \(.plan_ahead.status // "")" else empty end),
     (if (.queue | length) > 0 then
       "queue:\n" + (.queue | map(
         "  - \(.change) [\(.status)]" +
@@ -608,12 +611,13 @@ cmd_queue() {
   local sub="" project_name="" json_only=0 arg project
   if [ $# -gt 0 ]; then
     case "$1" in
-      list|next|add|remove|set|run) sub="$1"; shift ;;
+      list|next|add|remove|set|run|plan) sub="$1"; shift ;;
     esac
   fi
   [ -n "$sub" ] || sub="list"
   local add_change="" add_status="pending" status_given=0
   local plan_value="" apply_value="" review_value="" have_plan=0 have_apply=0 have_review=0
+  local origin_value="" scope_value="" have_origin=0 have_scope=0
   local -a role_args=()
   while [ $# -gt 0 ]; do
     arg="$1"; shift
@@ -624,11 +628,16 @@ cmd_queue() {
       --plan) plan_value="${1:-}"; have_plan=1; shift ;;
       --apply) apply_value="${1:-}"; have_apply=1; shift ;;
       --review) review_value="${1:-}"; have_review=1; shift ;;
+      --origin) origin_value="${1:-}"; have_origin=1; shift ;;
+      --scope) scope_value="${1:-}"; have_scope=1; shift ;;
       -h|--help) usage ;;
       --*) usage_error "unknown option: $arg" ;;
       *) if [ -z "$add_change" ]; then add_change="$arg"; else usage_error "unexpected argument: $arg"; fi ;;
     esac
   done
+  if [ "$have_origin" -eq 1 ]; then
+    case "$origin_value" in operator|derived) ;; *) usage_error "--origin must be operator or derived" ;; esac
+  fi
   [ "$have_plan" -eq 0 ] || [ -n "$plan_value" ] || usage_error "--plan requires a runner name or 'none'"
   [ "$have_apply" -eq 0 ] || [ -n "$apply_value" ] || usage_error "--apply requires a runner name or 'none'"
   [ "$have_review" -eq 0 ] || [ -n "$review_value" ] || usage_error "--review requires a runner name or 'none'"
@@ -641,6 +650,8 @@ cmd_queue() {
   [ "$have_plan" -eq 0 ] || role_args+=("plan=$plan_value")
   [ "$have_apply" -eq 0 ] || role_args+=("apply=$apply_value")
   [ "$have_review" -eq 0 ] || role_args+=("review=$review_value")
+  [ "$have_origin" -eq 0 ] || role_args+=("origin=$origin_value")
+  [ "$have_scope" -eq 0 ] || role_args+=("scope=$scope_value")
   project="$(resolve_project "$project_name")"
   case "$sub" in
     run)
@@ -649,12 +660,17 @@ cmd_queue() {
       return
       ;;
     add)
-      [ -n "$add_change" ] || usage_error "usage: boss queue add <change> [--status pending|done|active] [--plan <runner>] [--apply <runner>] [--review <runner>]"
+      [ -n "$add_change" ] || usage_error "usage: boss queue add <change> [--status pending|done|active] [--plan <runner>] [--apply <runner>] [--review <runner>] [--origin operator|derived] [--scope <text>]"
       if [ "${#role_args[@]}" -gt 0 ]; then
         queue_add_change "$project" "$add_change" "$add_status" "${role_args[@]}" >/dev/null
       else
         queue_add_change "$project" "$add_change" "$add_status" >/dev/null
       fi
+      ;;
+    plan)
+      [ -n "$add_change" ] || usage_error "usage: boss queue plan <change>"
+      plan_request "$project" "$add_change" || die_json "state_write_failed" "cannot record the planning request for $add_change"
+      journal_append "$project" "the operator asked the boss to plan $add_change"
       ;;
     remove)
       [ -n "$add_change" ] || usage_error "usage: boss queue remove <change>"
@@ -680,10 +696,7 @@ cmd_queue() {
   local queue next
   queue="$(queue_list_json "$project")"
   if [ "$sub" = "next" ]; then
-    next="$(printf '%s' "$queue" | jq -r '[.[] | select(.status == "pending" or .status == "active") | .change] | .[0] // empty')"
-    if [ -z "$next" ] && [ -n "$(goal_text_of "$project")" ]; then
-      next="$(goal_derived_change "$project")"
-    fi
+    next="$(queue_candidates_json "$project" | jq -r '.[0] // empty')"
     if [ "$json_only" -eq 1 ]; then
       jq -nc --arg project "$project" --arg next "$next" '{project: $project, next_change: (if $next == "" then null else $next end)}'
     else
@@ -700,6 +713,9 @@ cmd_queue() {
       (if ((.runners // {}) | length) > 0 then
          " [" + ([["plan", (.runners.plan // null)], ["apply", (.runners.apply // null)], ["review", (.runners.review // null)]]
                  | map(select(.[1] != null) | "\(.[0])=\(.[1])") | join(" ")) + "]"
+       else "" end) +
+      (if (.origin // "operator") == "derived" or (.scope // "") != "" then
+         " {" + (.origin // "operator") + (if (.scope // "") != "" then ": " + .scope else "" end) + "}"
        else "" end)'
   fi
 }
@@ -708,15 +724,17 @@ cmd_goal() {
   local sub="show" project_name="" json_only=0 arg project text="" goal_file
   if [ $# -gt 0 ]; then
     case "$1" in
-      show|set) sub="$1"; shift ;;
+      show|set|reached) sub="$1"; shift ;;
     esac
   fi
+  local reason=""
   local -a words=()
   while [ $# -gt 0 ]; do
     arg="$1"; shift
     case "$arg" in
       --project) project_name="${1:-}"; shift ;;
       --json) json_only=1 ;;
+      --reason) reason="${1:-}"; shift ;;
       -h|--help) usage ;;
       --*) usage_error "unknown option: $arg" ;;
       *) words+=("$arg") ;;
@@ -724,6 +742,23 @@ cmd_goal() {
   done
   project="$(resolve_project "$project_name")"
   goal_file="$(goal_file_for "$project")"
+  if [ "$sub" = "reached" ]; then
+    [ -n "$(goal_text_of "$project")" ] || die_json "no_goal" "the project has no goal; set one with boss goal set <text>"
+    [ -n "$reason" ] || usage_error "usage: boss goal reached --reason <which parts were implemented by which changes>"
+    mkdir -p "$(state_dir_for "$project")" 2>/dev/null || true
+    state_update "$project" '.goal_reached = {reason: $r, fingerprint: $fp, at: $at} | .updated_at = $at' \
+      --arg r "$reason" --arg fp "$(goal_fingerprint "$project")" --arg at "$(now_iso)" ||
+      die_json "state_write_failed" "cannot record that the goal is reached in $project"
+    journal_append "$project" "goal reached: $(one_line "$reason")"
+    event_emit "$project" "goal-reached" "" "" "goal_reached" "" "goal reached: $(one_line "$reason")" \
+      "$(jq -nc --arg r "$reason" '{reason: $r}')" || true
+    if [ "$json_only" -eq 1 ]; then
+      jq -nc --arg project "$project" --arg reason "$reason" '{project: $project, status: "goal_reached", reason: $reason}'
+    else
+      printf 'goal reached: %s\nThe boss asks again only after the goal, the specs or the queue change.\n' "$reason"
+    fi
+    return 0
+  fi
   if [ "$sub" = "set" ]; then
     [ "${#words[@]}" -gt 0 ] || usage_error "usage: boss goal set <text>"
     text="$(printf '%s ' "${words[@]}" | sed -e 's/[[:space:]]*$//')"
@@ -738,11 +773,14 @@ cmd_goal() {
     return 0
   fi
   text="$(goal_text_of "$project")"
+  reason="$(goal_reached_reason "$project" 2>/dev/null || true)"
   if [ "$json_only" -eq 1 ]; then
-    jq -nc --arg project "$project" --arg goal "$text" \
-      '{project: $project, goal: (if $goal == "" then null else $goal end)}'
+    jq -nc --arg project "$project" --arg goal "$text" --arg reached "$reason" \
+      '{project: $project, goal: (if $goal == "" then null else $goal end),
+        goal_reached: (if $reached == "" then null else {reason: $reached} end)}'
   else
     [ -n "$text" ] && printf '%s\n' "$text"
+    [ -z "$reason" ] || printf 'reached: %s\n' "$reason"
   fi
 }
 

@@ -1,5 +1,24 @@
 ## Unreleased
 
+- Planning has two turns in one worker session: an explore turn that ends with
+  questions (`boss ask`) or the sentence "Nothing is open.", and, after the
+  answers, a propose turn. The runtime checks in the harness record that each
+  skill really ran (`verified`, `unverifiable`, `not_run`) and runs
+  `openspec validate` before a change becomes ready. A new stop `plan_failed`
+  covers a turn without a clear result, stray files, a skipped skill and a plan
+  that stays invalid.
+- **Breaking:** the runtime no longer derives a change name from the first
+  sentence of the goal. With a goal and fewer than two waiting changes it sends
+  the chat session a `derive_changes` message; the session queues changes with
+  `boss queue add <change> --origin derived --scope <text>` and records
+  `boss goal reached --reason <text>` when nothing is left. Queue entries show
+  `{origin: scope}`; the operator's own entries run first.
+- The operator can write and edit other changes while a change runs: commits
+  take only the paths of their own change, complete and valid changes skip
+  planning, incomplete ones of the operator are held back
+  (`plan_incomplete`, `boss queue plan <change>`).
+- The next queued change is planned while the current one is built, tested or
+  reviewed (`[workers] plan_ahead`, default true).
 - Worker turns end with one named outcome (`finished`, `question`,
   `limit_reached`, `dialog_open`, `standstill`, `crashed`), decided by one
   classifier from the harness record, Herdr and project evidence. There is no

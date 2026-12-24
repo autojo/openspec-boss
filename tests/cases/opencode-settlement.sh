@@ -48,7 +48,7 @@ check_eq "opencode evidence: jobs missing uses empty stub" "0" "$ev_rc"
 # Clean turn: delivered prompt plus post-delivery idle marker settles.
 new_stub_state opencode-turn-clean
 P_OC_CLEAN="$TMP/proj-opencode-turn-clean"
-make_project "$P_OC_CLEAN" "" $'[roles]\napply = "opencode"'
+make_project "$P_OC_CLEAN" "" $'[roles]\nplan = "claude"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OC_CLEAN/boss.toml"
 printf -- '- [ ] oc-clean — pending\n' >"$P_OC_CLEAN/openspec/queue.md"
 cat >"$STUB/clean-hook.sh" <<EOF
@@ -71,7 +71,7 @@ check_eq "opencode turn clean: no stale diagnostic" "null" "$(jq -r '.settle_dia
 # Steered prompt: detail busy is older than prompt start, post-delivery idle settles.
 new_stub_state opencode-turn-steered
 P_OC_STEER="$TMP/proj-opencode-turn-steered"
-make_project "$P_OC_STEER" "" $'[roles]\napply = "opencode"'
+make_project "$P_OC_STEER" "" $'[roles]\nplan = "claude"\napply = "opencode"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OC_STEER/boss.toml"
 printf -- '- [ ] oc-steer — pending\n' >"$P_OC_STEER/openspec/queue.md"
 cat >"$STUB/oc-api-steered.sh" <<'EOF'
@@ -128,7 +128,7 @@ check_eq "opencode turn stale idle: no test gate journal" "0" "$(grep -c 'test g
 # running job blocks settlement until it clears and a new idle marker arrives.
 new_stub_state opencode-job-outlives
 P_OC_JOB="$TMP/proj-opencode-job-outlives"
-make_project "$P_OC_JOB" $'[limits]\nmax_apply_fix_rounds = 1' $'[roles]\napply = "opencode"'
+make_project "$P_OC_JOB" $'[limits]\nmax_apply_fix_rounds = 1' $'[roles]\nplan = "claude"\napply = "opencode"'
 cat >"$STUB/job-gate.sh" <<EOF
 #!/usr/bin/env bash
 if [ -f "$STUB/jobs-cleared" ]; then echo "2 passed, 0 failed"; exit 0; fi

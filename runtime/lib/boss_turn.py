@@ -10,6 +10,10 @@ decides.
   own-processes                                  process table on stdin
   late-files                                     changed files on stdin
   dialog                                         pane text on stdin
+  skills <claude|codex|opencode> [--since-ms N]  record on stdin -> skills invoked
+  skills-read <claude|codex> <session> [--since-ms N]
+  skill-proof <name>                             skills result on stdin -> verified|not_run|unverifiable
+  nothing-open                                   last answer on stdin -> true|false
 
 Evidence fields (all adapters): readable, ended, running, last_answer,
 last_activity_ms, limit (message or null), reset_epoch, reset_text, failed,
@@ -333,6 +337,15 @@ def detect_dialog(text):
     return None
 
 
+NOTHING_OPEN_RE = re.compile(r"\bnothing(?:\s+is|\s+remains)?(?:\s+still)?\s+open\b", re.I)
+
+
+def nothing_open(answer):
+    """The explicit statement that an explore turn ends with when it has no
+    question left."""
+    return bool(NOTHING_OPEN_RE.search(answer or ""))
+
+
 def looks_like_question(answer):
     lines = [line.strip().strip("*_` ") for line in (answer or "").splitlines() if line.strip()]
     return any(line.endswith("?") for line in lines[-8:])
@@ -363,11 +376,117 @@ def classify(ev):
         return {"outcome": None, "derived": False, "reason": "record shows the turn running"}
     if not ended:
         return {"outcome": None, "derived": derived, "reason": "not ended"}
-    missing = ev.get("expect_result") and not ev.get("result_present", True)
+    present = ev.get("result_present", True) or (
+        ev.get("accept_nothing_open") and nothing_open(ev.get("last_answer", "")))
+    missing = ev.get("expect_result") and not present
     if missing and not ev.get("asked") and looks_like_question(ev.get("last_answer", "")):
         return {"outcome": "question", "derived": derived, "reason": "question in last answer"}
     return {"outcome": "finished", "derived": derived,
             "reason": "result missing" if missing else "ended", "missing_result": bool(missing)}
+
+
+# --- proof that a skill ran ---------------------------------------------------------
+#
+# What each harness writes when a skill is invoked (checked against real records
+# of Claude Code 2.1, Codex 0.179 and OpenCode 2.6):
+#   Claude Code: a user record whose content holds <command-name>/skill</command-name>
+#     (typed slash command), a meta user record "Base directory for this skill: .../skill",
+#     or an assistant tool_use named Skill with input.skill. The same words in an
+#     attachment, in the system prompt or in a text the worker wrote prove nothing.
+#   Codex: no skill event. The worker reads .../skills/<name>/SKILL.md in a tool
+#     call (function_call / custom_tool_call); the skill list in the developer
+#     message names every skill and proves nothing.
+#   OpenCode: an assistant content block {"type": "tool", "name": "skill"} whose
+#     state.input.id is the skill name.
+
+SKILL_COMMAND_RE = re.compile(r"<command-name>\s*/?([A-Za-z0-9_:.-]+)\s*</command-name>")
+SKILL_BASE_RE = re.compile(r"Base directory for this skill:\s*\S*?([A-Za-z0-9_.-]+)\s*(?:\n|$)")
+SKILL_PATH_RE = re.compile(r"skills/([A-Za-z0-9_.-]+)/SKILL\.md")
+
+
+def skills_claude(records, since_ms=0):
+    found, seen = [], False
+    for record in records:
+        stamp = _epoch_ms(record.get("timestamp"))
+        if stamp is not None and stamp < since_ms:
+            continue
+        kind = record.get("type")
+        if kind not in ("user", "assistant"):
+            continue
+        seen = True
+        message = record.get("message") if isinstance(record.get("message"), dict) else {}
+        content = message.get("content")
+        if kind == "user":
+            text = _text_of(content) if not isinstance(content, str) else content
+            if record.get("isMeta"):
+                found += SKILL_BASE_RE.findall(text)
+            else:
+                found += [m.rsplit(":", 1)[-1] for m in SKILL_COMMAND_RE.findall(text)]
+        else:
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Skill":
+                    tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
+                    if isinstance(tool_input.get("skill"), str):
+                        found.append(tool_input["skill"].rsplit(":", 1)[-1])
+    return {"readable": seen, "invoked": sorted(set(found))}
+
+
+def skills_codex(records, since_ms=0):
+    found, seen = [], False
+    for record in records:
+        payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+        stamp = _epoch_ms(record.get("timestamp") or payload.get("timestamp"))
+        if stamp is not None and stamp < since_ms:
+            continue
+        kind = str(payload.get("type") or "").lower()
+        if kind in ("task_started", "turn_started", "task_complete", "agent_message") or \
+                record.get("type") == "response_item":
+            seen = True
+        if kind in ("function_call", "custom_tool_call"):
+            body = json.dumps(payload.get("input") if payload.get("input") is not None
+                              else payload.get("arguments"))
+            found += SKILL_PATH_RE.findall(body)
+    return {"readable": seen, "invoked": sorted(set(found))}
+
+
+def skills_opencode(messages, since_ms=0):
+    if not isinstance(messages, list):
+        return {"readable": False, "invoked": []}
+    found, seen = [], False
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        created = _epoch_ms((message.get("time") or {}).get("created")) or 0
+        if created < since_ms:
+            continue
+        seen = True
+        if message.get("type") != "assistant":
+            continue
+        for block in message.get("content") or []:
+            if isinstance(block, dict) and block.get("type") == "tool" and block.get("name") == "skill":
+                state = block.get("state") if isinstance(block.get("state"), dict) else {}
+                tool_input = state.get("input") if isinstance(state.get("input"), dict) else {}
+                if isinstance(tool_input.get("id"), str):
+                    found.append(tool_input["id"])
+    return {"readable": seen, "invoked": sorted(set(found))}
+
+
+def skill_proof(result, name):
+    """verified | not_run | unverifiable for one skill. Never verified without a
+    readable record that shows the invocation."""
+    if name in (result.get("invoked") or []):
+        return "verified"
+    return "not_run" if result.get("readable") else "unverifiable"
+
+
+def read_skills(kind, session_id, since_ms, root=""):
+    """Skills invoked since a prompt, from the record of a Claude Code or Codex
+    session on disk."""
+    ev = _find_record(kind, session_id, root)
+    if ev is None:
+        return {"readable": False, "invoked": []}
+    records = parse_jsonl(ev)
+    return (skills_claude if kind == "claude" else skills_codex)(records, since_ms)
 
 
 # --- progress, retries --------------------------------------------------------
@@ -568,6 +687,33 @@ def process_cwds(pids):
     return cwds
 
 
+def _find_record(kind, session_id, root=""):
+    """Text (tail) of the record of a worker session, or None."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import boss_model
+    if kind == "claude":
+        root = root or os.environ.get("BOSS_CLAUDE_PROJECTS_DIR") or os.path.join(
+            os.path.expanduser("~"), ".claude", "projects")
+        if not session_id or not os.path.isdir(root):
+            return None
+        found = boss_model.claude_candidates(root, None, session_id)
+    else:
+        root = root or os.environ.get("BOSS_CODEX_SESSIONS_DIR") or os.path.join(
+            os.path.expanduser("~"), ".codex", "sessions")
+        if not session_id or not os.path.isdir(root):
+            return None
+        found = boss_model.codex_candidates(root, None, session_id)
+    if not found:
+        return None
+    try:
+        size = os.path.getsize(found[0])
+        with open(found[0], "rb") as handle:
+            handle.seek(max(0, size - 4 * 1024 * 1024))
+            return handle.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
 def read_record(kind, session_id, since_ms, root=""):
     """Find the record of a worker session on disk and adapt its tail."""
     import glob
@@ -643,6 +789,31 @@ def main(argv):
         # read <claude|codex> <session-id> [--since-ms N]; no stdin needed
         since = _int(rest[rest.index("--since-ms") + 1]) if "--since-ms" in rest else 0
         print(json.dumps(read_record(rest[0], rest[1] if len(rest) > 1 else "", since or 0)))
+        return 0
+    if command == "skills":
+        # skills <claude|codex|opencode> [--since-ms N]: record on stdin (opencode: message list)
+        since = _int(rest[rest.index("--since-ms") + 1]) if "--since-ms" in rest else 0
+        kind = rest[0] if rest else ""
+        if kind == "opencode":
+            parsed = _load_json(data, [])
+            messages = parsed.get("messages") if isinstance(parsed, dict) else parsed
+            print(json.dumps(skills_opencode(messages, since or 0)))
+        elif kind in ("claude", "codex"):
+            print(json.dumps((skills_claude if kind == "claude" else skills_codex)(parse_jsonl(data), since or 0)))
+        else:
+            print(json.dumps({"error": "unknown kind"}))
+            return 2
+        return 0
+    if command == "skills-read":
+        since = _int(rest[rest.index("--since-ms") + 1]) if "--since-ms" in rest else 0
+        print(json.dumps(read_skills(rest[0], rest[1] if len(rest) > 1 else "", since or 0)))
+        return 0
+    if command == "skill-proof":
+        # skill-proof <name>: skills result on stdin
+        print(skill_proof(_load_json(data, {}) or {}, rest[0] if rest else ""))
+        return 0
+    if command == "nothing-open":
+        print("true" if nothing_open(data) else "false")
         return 0
     if command == "tree":
         # tree --roots 1,2 [--cwd] ; ps rows on stdin

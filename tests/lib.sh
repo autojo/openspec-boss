@@ -202,7 +202,21 @@ case "${1:-}" in
     fi
     exit 0
     ;;
-  validate) exit 0 ;;
+  validate)
+    # HERDR_VALIDATE_FAILS=<n>: the first n validations of the stub fail.
+    if [ -n "${HERDR_VALIDATE_FAILS:-}" ]; then
+      vcount_file="${HERDR_VALIDATE_COUNT_FILE:-${TMPDIR:-/tmp}/herdr-validate-count}"
+      vn=0
+      [ -f "$vcount_file" ] && vn="$(cat "$vcount_file" 2>/dev/null || printf 0)"
+      vn=$((vn + 1))
+      printf '%s\n' "$vn" >"$vcount_file"
+      if [ "$vn" -le "$HERDR_VALIDATE_FAILS" ]; then
+        printf 'Change is invalid: proposal.md has no Why section (stub error %s)\n' "$vn"
+        exit 1
+      fi
+    fi
+    exit 0
+    ;;
   status)
     printf '%s\n' '{"artifacts":[{"id":"proposal","status":"done"},{"id":"specs","status":"done"},{"id":"tasks","status":"done"}],"applyRequires":["tasks"]}'
     ;;
@@ -323,7 +337,15 @@ case "${1:-} ${2:-}" in
     fi
     case "$text" in
       *"Explore the change"*)
+        # The explore turn writes nothing. Its answer in the session record is
+        # HERDR_STUB_ANSWER, by default the statement that nothing is open.
         printf 'explore\n' >>"$log_file"
+        if [ -n "${HERDR_EXPLORE_WRITE_FILE:-}" ]; then
+          printf 'stray\n' >"$PWD/$HERDR_EXPLORE_WRITE_FILE"
+        fi
+        ;;
+      *"Propose the change"*)
+        printf 'propose\n' >>"$log_file"
         change="$(printf '%s\n' "$text" | sed -n 's/.*change "\([^"]*\)".*/\1/p' | head -n 1)"
         [ -n "$change" ] || change="$(printf '%s\n' "$text" | awk 'NR==1{print $2}')"
         if [ "${HERDR_NO_ARTIFACTS:-0}" != "1" ]; then
@@ -335,6 +357,12 @@ case "${1:-} ${2:-}" in
           printf '# Spec\n' >"$PWD/openspec/changes/$change/specs/core/spec.md"
           printf -- '- [ ] 1.1 Implement it\n' >"$PWD/openspec/changes/$change/tasks.md"
         fi
+        ;;
+      *"openspec validate rejected"*)
+        printf 'plan-correct\n' >>"$log_file"
+        ;;
+      *"was planned before the change below was finished"*)
+        printf 'plan-recheck\n' >>"$log_file"
         ;;
       *"OpenSpec apply workflow"*)
         if ls "$PWD"/openspec/changes/*/proposal.md >/dev/null 2>&1; then
@@ -406,11 +434,18 @@ case "${1:-} ${2:-}" in
     fi
     if [ -n "${OPENCODE_STUB_SESSION_ID:-}" ] && [ -n "${HERDR_STUB_ROUND_DIR:-}" ]; then
       now_ms="$(date +%s%3N)"
-      jq -nc --argjson now "$now_ms" --arg text "$text" '
-        {"data":[
-          {"id":"msg-u","type":"user","time":{"created":$now},"text":$text},
-          {"id":"msg-i","type":"idle","time":{"created":($now+1)},"outcome":"succeeded"}
-        ],"cursor":{}}' >"$HERDR_STUB_ROUND_DIR/opencode-messages.json" 2>/dev/null || true
+      # A planning prompt starts with a skill; the stub worker really invokes it.
+      stub_skill="$(printf '%s' "$text" | sed -n '1s#^[/$]\(openspec-[a-z-]*\).*#\1#p')"
+      [ "${HERDR_STUB_SKIP_SKILL:-0}" != "1" ] || stub_skill=""
+      stub_answer="${HERDR_STUB_ANSWER-}"
+      case "$text" in *"Explore the change"*) stub_answer="${HERDR_STUB_ANSWER-Nothing is open.}" ;; esac
+      jq -nc --argjson now "$now_ms" --arg text "$text" --arg skill "$stub_skill" --arg answer "$stub_answer" '
+        {"data":([
+          {"id":"msg-u","type":"user","time":{"created":$now},"text":$text}]
+          + (if $skill == "" and $answer == "" then [] else [{"id":"msg-a","type":"assistant","time":{"created":($now+1)},
+              "content":((if $skill == "" then [] else [{"type":"tool","name":"skill","state":{"status":"completed","input":{"id":$skill}}}] end)
+                        + (if $answer == "" then [] else [{"type":"text","text":$answer}] end))}] end)
+          + [{"id":"msg-i","type":"idle","time":{"created":($now+2)},"outcome":"succeeded"}]),"cursor":{}}' >"$HERDR_STUB_ROUND_DIR/opencode-messages.json" 2>/dev/null || true
     fi
     printf '{"result":{}}\n'
     ;;
@@ -632,11 +667,17 @@ case "${1:-}" in
             fi
             if [ -n "${HERDR_STUB_ROUND_DIR:-}" ]; then
               now_ms="$(date +%s%3N)"
-              jq -nc --argjson now "$now_ms" --arg text "$text" '
-                {"data":[
-                  {"id":"msg-u","type":"user","time":{"created":$now},"text":$text},
-                  {"id":"msg-i","type":"idle","time":{"created":($now+1)},"outcome":"succeeded"}
-                ],"cursor":{}}' >"$HERDR_STUB_ROUND_DIR/opencode-messages.json" 2>/dev/null || true
+              stub_skill="$(printf '%s' "$text" | sed -n '1s#^[/$]\(openspec-[a-z-]*\).*#\1#p')"
+              [ "${HERDR_STUB_SKIP_SKILL:-0}" != "1" ] || stub_skill=""
+              stub_answer="${HERDR_STUB_ANSWER-}"
+              case "$text" in *"Explore the change"*) stub_answer="${HERDR_STUB_ANSWER-Nothing is open.}" ;; esac
+              jq -nc --argjson now "$now_ms" --arg text "$text" --arg skill "$stub_skill" --arg answer "$stub_answer" '
+                {"data":([
+                  {"id":"msg-u","type":"user","time":{"created":$now},"text":$text}]
+                  + (if $skill == "" and $answer == "" then [] else [{"id":"msg-a","type":"assistant","time":{"created":($now+1)},
+                      "content":((if $skill == "" then [] else [{"type":"tool","name":"skill","state":{"status":"completed","input":{"id":$skill}}}] end)
+                                + (if $answer == "" then [] else [{"type":"text","text":$answer}] end))}] end)
+                  + [{"id":"msg-i","type":"idle","time":{"created":($now+2)},"outcome":"succeeded"}]),"cursor":{}}' >"$HERDR_STUB_ROUND_DIR/opencode-messages.json" 2>/dev/null || true
             fi
             prompt_id="$(printf '%s' "$data" | jq -r '.id // "msg_stub"' 2>/dev/null || printf msg_stub)"
             printf '{"data":{"admittedSeq":1,"id":"%s","sessionID":"%s","delivery":"queue","timeCreated":%s}}\n' \

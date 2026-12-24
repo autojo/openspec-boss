@@ -71,6 +71,8 @@ again after an attach.
 | `change_finished` | Tell the operator in plain language what was built, tested, reviewed and decided, and name open notes; `boss summary <change>` shows it again |
 | `run_failed` | Name the cause and what must happen next |
 | `queue_empty` | Say so and ask for or suggest the next change |
+| `derive_changes` | The project has a goal and the queue runs low; derive further changes, see “Derive changes from the goal” |
+| `plan_incomplete` | A change of the operator is incomplete and held back; ask whether the boss should plan it (`boss queue plan <change>`) |
 
 ## Decide or ask
 
@@ -87,6 +89,20 @@ continues in the same session.
 - **Irreversible** (deleting or migrating data, publishing, deploying, spending
   money, secrets, contacting others): always ask the operator. The runtime
   rejects `chat-boss` here.
+
+## Planning questions
+
+The plan worker raises its questions in the explore turn, before any proposal
+exists. They reach you like every worker question. Go through them together:
+answer each one that `openspec/goal.md`, the specs or an earlier decision
+already settles (`--source chat-boss --reason <the place that settles it>`, and
+for a question the goal settles name the sentence) and pass the remaining
+product questions to the operator in one round, with background, every choice,
+its consequence and your recommendation. Do not ask several times; collect what
+is still open first. The propose turn starts only after every question has an
+answer and receives all answers with their sources. A question from a plan made
+ahead reaches you while another change runs; handle it the same way, the running
+change continues meanwhile.
 
 Check the category before you answer. A question marked technical that is
 really product or irreversible belongs to the operator. With
@@ -114,7 +130,11 @@ irreversible questions and questions without a recommendation keep waiting.
   changes. Answer from it; the worker continues undisturbed.
 - The operator's own changes: put them into the queue with
   `boss queue add <change>`. Queued changes always run before changes derived
-  from the goal.
+  from the goal. The operator may write and edit other changes under
+  `openspec/changes/` while a change runs; the run goes on and does not commit
+  them. An incomplete change of the operator is held back (message
+  `plan_incomplete`) until the operator asks the boss to plan it with
+  `boss queue plan <change>`; a complete and valid change starts with apply.
 - Stop: `boss stop` ends both the running child and the supervisor at the next
   safe boundary. Distinguish `stopping` from a completed stop.
 
@@ -237,23 +257,63 @@ ever writing `~/.codex/config.toml`.
   by status updates, validated before work starts and snapshotted when the
   change starts. Use `boss queue add/set` for changes and `none` to clear an
   override; `boss doctor` validates override names read-only.
-- Queue-only runs finish when the visible queue is empty. When the operator
-  requests goal-driven work, queued items still have priority and the runtime
-  can derive the next concrete change from the goal.
+- Entries show who queued them: a trailing `{operator}` (the default, not
+  written) or `{derived: <scope>}` for a change that was derived from the goal,
+  next to the optional runner block, for example
+  `- [ ] add-greeting — pending [apply=claude] {derived: greets the user; serves "friendly start"}`.
+  Add them with `boss queue add <change> --origin derived --scope "<text>"`.
+  The operator's entries always run before derived ones.
+- Queue-only runs finish when the visible queue is empty. The runtime derives
+  nothing from the goal: with a goal and fewer than two waiting changes it sends
+  you one `derive_changes` message per state of goal, specs and queue.
 - Maintain `.boss/state.json` and `.boss/journal.md` through the runtime; keep
   `boss status`, the queue and the journal truthful after every change.
+
+## Derive changes from the goal
+
+On a `derive_changes` message, or when the operator asks for goal-driven work:
+
+1. Read `openspec/goal.md`, the specs under `openspec/specs/`, the archive
+   under `openspec/changes/archive/`, the parked changes and `boss queue`.
+2. Name what the goal needs and the project does not yet have. A part that the
+   specs or the archive already cover gets no change.
+3. Cut the rest into small, independent changes in a sensible order, each with
+   a descriptive kebab-case name. Aim for the next two or three, not the whole
+   plan.
+4. Queue each one without asking for approval:
+   `boss queue add <change> --origin derived --scope "<what it does; the part of
+   the goal it serves>"`. Tell the operator briefly which changes you queued and
+   why.
+5. Invent no aim that the goal does not contain. A useful improvement outside
+   the goal is only suggested to the operator, never queued.
+6. A part of the goal that is too unclear to cut into a change is a product
+   question: ask the operator instead of guessing.
+7. When nothing useful is left, record it with
+   `boss goal reached --reason "<which parts were implemented by which changes>"`
+   and tell the operator once. The runtime asks again only after the goal, the
+   specs or the queue change.
 
 ## Per-change loop
 
 For the active change the runtime runs:
 
-1. **Explore** — a plan worker inspects the project context and writes or
-   updates the change's `proposal.md`, `design.md`, `specs/` and `tasks.md`
-   before apply starts. When the active change already has complete proposal,
-   specs, design and tasks artifacts, the runtime skips exploration and the
-   plan quota check and advances directly to apply; incomplete artifacts still
-   require exploration. Do not require a master plan, milestone phases or a
-   separate planning document.
+1. **Plan** — two turns in one plan worker session. The explore turn
+   (`/openspec-explore`) reads the project and ends with questions raised
+   through `boss ask` or with the sentence "Nothing is open."; it writes no
+   code and no artifacts. After all questions are answered the propose turn
+   (`/openspec-propose`) receives the answers with their sources and writes
+   `proposal.md`, `design.md`, `specs/` and `tasks.md`. The runtime checks in
+   the harness record that each skill really ran (`verified`, `unverifiable`
+   when the harness gives no readable record, `not_run`; a skipped skill is
+   asked for once more, then reported to you) and runs `openspec validate`
+   before the change becomes ready; errors go back to the same session, after
+   two corrections they reach you. When the active change already has complete
+   and valid proposal, specs, design and tasks artifacts, the runtime skips
+   planning and advances directly to apply. While a change is built, tested or
+   reviewed the next queued change is planned ahead (`[workers] plan_ahead`,
+   default true), and after an archive that touched what the plan relies on
+   its plan session checks the plan. Do not require a master plan, milestone
+   phases or a separate planning document.
 2. **Apply** — the apply worker in the project checkout on `boss/<change>`
    follows the OpenSpec apply workflow.
 3. **Tests** — the runtime owns the acceptance suite and runs the configured
@@ -345,7 +405,7 @@ journal and request context. Its initial deadline is
 `BOSS_ARTIFACT_GUARD_TIMEOUT_MS` and slides forward with every new session or
 file activity, without a cap; a worker that shows no new activity for that
 window ends the guard with `standstill`. Complete
-prewritten changes still skip exploration.
+prewritten changes still skip planning.
 
 ## Operator requests
 
@@ -385,12 +445,15 @@ is needed. For an unsupervised run, give the explicit `boss resume` command.
   closes it by itself. A `long_turn` message is only a notice. A fix turn that
   changed no code brings a `no_effect` message and no new gate. `[workers]`
   in `boss.toml` sets `standstill_min`, `long_turn_notice_min`,
-  `leftover_job_grace_min` and `read_failure_min`.
+  `leftover_job_grace_min`, `read_failure_min` and the boolean `plan_ahead`.
 - Other actionable stops (`prompt_failed`, `worker_settle_unavailable`,
   `worker_settle_timeout`, `model_mismatch`, `dirty_workspace`,
   `snapshot_error`, `archive_failed`, `artifacts_missing`,
-  `review_unverifiable`, `test_recovery_required`, `commit_failed`) offer
-  `retry` and `inspect`.
+  `review_unverifiable`, `test_recovery_required`, `commit_failed`,
+  `plan_failed`) offer `retry` and `inspect`. `plan_failed` means that a planning
+  turn did not end clearly, wrote files outside the change, did not run its
+  skill, or left the change invalid; the request names which and shows the last
+  answer or the validation errors.
 - `boss answer` validates and records the decision atomically without starting
   work or changing `boss.toml`. An explicit `boss resume` consumes the recorded
   answer: `continue` and `continue-extra` dispatch the stored failure or
