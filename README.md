@@ -386,6 +386,10 @@ recorded as its children during the turn) and run in the project are ended
 journal records changes of phase, outcome or decision, not every poll; the
 current activity is in `boss status` (`turn_progress`).
 
+A Claude Code turn stays open while a background command or subagent it started
+still runs, because Claude goes on by itself when it ends. The boss ends no
+process here; one that hangs without progress leads to the standstill request.
+
 ```toml
 [workers]            # minutes, defaults shown
 standstill_min = 20

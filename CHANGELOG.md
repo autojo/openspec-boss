@@ -13,6 +13,9 @@
   `boss inbox` fail with `worker_session` in a worker's pane. A memory plugin
   could start a turn before the task arrived; the worker then attached itself,
   waited for messages in the background and its turn never ended.
+- A Claude Code turn is no longer finished while one of its own background
+  commands or subagents still runs. Claude goes on by itself when the command
+  ends; the boss had already started the next step.
 - `boss.toml` accepts an optional `[parallel]` table (`max_changes`, `setup`,
   `worktree_dir`); invalid values fail with `invalid_parallel_config`.
 - Parallel changes in worktrees ("lanes"): a change built beside others runs in

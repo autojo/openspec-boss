@@ -145,6 +145,32 @@ def _claude_limit(record, text):
     return message, epoch, reset_text
 
 
+TASK_ID_RE = re.compile(r"<task-id>\s*([A-Za-z0-9_-]+)\s*</task-id>")
+
+
+def _claude_jobs(record, jobs):
+    """Keep `jobs` (id -> True) at the background commands and subagents that
+    Claude Code still waits for. A job counts until its end was handed to the
+    model: Claude then goes on by itself, so an end that is only queued
+    (queue-operation) still means more work. Monitor events carry no status."""
+    result = record.get("toolUseResult")
+    if isinstance(result, dict):
+        if result.get("backgroundTaskId"):
+            jobs[str(result["backgroundTaskId"])] = True
+        elif result.get("isAsync") and result.get("agentId"):
+            jobs[str(result["agentId"])] = True
+        elif result.get("task_id") and result.get("task_type"):  # TaskStop
+            jobs.pop(str(result["task_id"]), None)
+    text = ""
+    if record.get("type") == "user":
+        text = _text_of((record.get("message") or {}).get("content"))
+    elif record.get("type") == "attachment":
+        text = json.dumps(record.get("attachment"))
+    if "<task-notification>" in text and "<status>" in text:
+        for job in TASK_ID_RE.findall(text):
+            jobs.pop(job, None)
+
+
 def adapt_claude(records, since_ms=0):
     """Claude Code writes one record per content block. A record whose
     stop_reason is tool_use (also a text or thinking block before a tool call)
@@ -152,14 +178,19 @@ def adapt_claude(records, since_ms=0):
     ends it. A thinking-only record or a missing stop_reason is undecided: the
     text record usually follows, so the caller waits and falls back to Herdr
     being idle for a stable period. Usage limits arrive as synthetic API-error
-    records and end the turn."""
+    records and end the turn. An answer that ends while a background command or
+    subagent of this turn is open does not end it: Claude Code goes on when the
+    job ends."""
     ev = _blank(readable=bool(records))
     ev["undecided"] = False
+    ev["background_jobs"] = []
     last = None
+    jobs = {}
     for record in records:
         stamp = _epoch_ms(record.get("timestamp"))
         if stamp is not None and stamp < since_ms:
             continue
+        _claude_jobs(record, jobs)
         if record.get("type") not in ("user", "assistant"):
             continue
         last = record
@@ -200,9 +231,10 @@ def adapt_claude(records, since_ms=0):
     blocks = content if isinstance(content, list) else []
     has_tool = any(isinstance(b, dict) and b.get("type") == "tool_use" for b in blocks)
     has_text = bool(_text_of(content).strip())
+    ev["background_jobs"] = list(jobs)
     if synthetic:
         ev["ended"] = True
-    elif stop == "tool_use" or has_tool:
+    elif stop == "tool_use" or has_tool or jobs:
         ev["running"] = True
     elif stop in END_STOPS and has_text:
         ev["ended"] = True

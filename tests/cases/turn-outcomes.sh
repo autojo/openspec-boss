@@ -58,6 +58,22 @@ check_eq "claude per block: thinking-only end_turn is undecided" "true" "$(field
 check_eq "claude per block: the text record after it ends the turn" "true" "$(field "$(adapt claude claude-perblock-end-constructed.jsonl)" .ended)"
 check_eq "claude per block: last answer is the text record" "Done. Which name do you want?" "$(field "$(adapt claude claude-perblock-end-constructed.jsonl)" .last_answer)"
 check_eq "claude per block: null stop reason is undecided" "true" "$(field "$(adapt claude claude-perblock-null-stop-constructed.jsonl)" .undecided)"
+# An answer that ends while a background command of the turn is open: Claude Code
+# goes on by itself when the command ends.
+bg="$SAMPLES/claude-background-constructed.jsonl"
+bg_adapt() { python3 "$TURN" adapt claude --since-ms "$SINCE"; }
+for n in 4 5; do
+  part="$(head -n "$n" "$bg" | bg_adapt)"
+  check_eq "claude background job: still running after record $n" "false true job1 running" \
+    "$(field "$part" '"\(.ended) \(.running) \(.background_jobs | join(","))"') $(outcome_of "$(ev_with "$part" '. + {herdr_terminal: true}')")"
+done
+check_eq "claude background job: its end starts the next answer" "false true 0" \
+  "$(field "$(head -n 6 "$bg" | bg_adapt)" '"\(.ended) \(.running) \(.background_jobs | length)"')"
+check_eq "claude background job: finished after the last answer" "finished" "$(outcome_of "$(bg_adapt <"$bg")")"
+stopped="$({ head -n 3 "$bg"; printf '%s\n' '{"type":"user","toolUseResult":{"task_id":"job1","task_type":"local_bash","message":"stopped"},"message":{"content":[]}}'; sed -n 4p "$bg"; } | bg_adapt)"
+check_eq "claude background job: a stopped job does not hold the turn" "true" "$(field "$stopped" .ended)"
+agent="$({ sed -n 3p "$bg" | jq -c '.toolUseResult = {isAsync: true, status: "async_launched", agentId: "ag1"}'; sed -n 4p "$bg"; } | bg_adapt)"
+check_eq "claude background subagent holds the turn" "false ag1" "$(field "$agent" '"\(.ended) \(.background_jobs[0])"')"
 check_eq "claude undecided with an idle Herdr: derived finish" "true" "$(python3 "$TURN" classify <<<"$(ev_with "$tb" '. + {herdr_terminal: true}')" | jq -r .derived)"
 
 # Codex: record shapes of real 0.179.0 sessions (event names, tool calls).

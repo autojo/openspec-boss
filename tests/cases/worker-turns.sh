@@ -182,6 +182,24 @@ check_contains "question: outcome" "outcome:question" "$out"
 check_contains "question: the last answer is the question text" "cache be per project or global" "$out"
 git -C "$P_WT" checkout -q -- openspec 2>/dev/null || true
 
+# a Claude turn whose answer waits for its own background command goes on, even
+# though Herdr shows the worker idle; it ends with the answer after the command
+reset_wt
+mkdir -p "$STUB/claude-bg"
+head -n 4 "$ROOT/tests/samples/turn/claude-background-constructed.jsonl" >"$STUB/claude-bg/ses-bg.jsonl"
+out="$(BOSS_CLAUDE_PROJECTS_DIR="$STUB/claude-bg" SESSION=ses-bg drive '
+turn_herdr_probe() { T_GONE=0; T_STATE=idle; }
+tick() {
+  m="$(minutes)"
+  if [ "$m" -ge 5 ] && [ -z "$SEEN" ]; then
+    SEEN=1; cp "$RT/tests/samples/turn/claude-background-constructed.jsonl" "$STUB/claude-bg/ses-bg.jsonl"
+  fi
+}
+rc=0; wait_worker_settle agent-x "" claude "" 1798065000000 "$P_WT" || rc=$?
+printf "rc:%s outcome:%s waited:%s\n" "$rc" "$BOSS_TURN_OUTCOME" "$([ "$(minutes)" -ge 5 ] && echo yes || echo no)"
+')"
+check_contains "background command: the turn ends only after it" "rc:0 outcome:finished waited:yes" "$out"
+
 # limit: the outcome carries the reset time; the quota wait holds until it
 reset_wt
 mkdir -p "$STUB/claude-l"
