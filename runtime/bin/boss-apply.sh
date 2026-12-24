@@ -77,6 +77,7 @@ ensure_role_worker() {
       && { tab_is_live "$old_tab" || [ -n "$(agent_state_of "$old_pane")" ]; }; then
       # Only the effort differs: the same session continues with the new effort.
       local raise_rc=0
+      agent="$(jq -r --arg a "$agent" '.agent // $a' <<<"$existing")"
       worker="$(worker_raise_effort "$project" "$key" "$role" "$runner" "$label" "$agent" "$cwd" "$existing")" || raise_rc=$?
       if [ "$raise_rc" -eq 4 ]; then exit 4; fi
       if [ "$raise_rc" -eq 0 ]; then
@@ -155,6 +156,7 @@ cmd_plan() {
   plan_prompt="$(plan_prompt_for "$kind" "$scope" "$prompt")" || exit 1
   agent="$(role_agent_name plan "$scope")"
   worker="$(exec 8>&-; start_worker_tab "$project" plan "$runner" "plan-$(normalize_name "$scope")" "$agent" "$project")" || exit 1
+  agent="$(jq -r --arg a "$agent" '.agent // $a' <<<"$worker")"
   sid="$(worker_opencode_session_id "$worker")"
   prompt_start_ms="$(now_ms)"
   local plan_prompt_rc=0

@@ -2609,12 +2609,26 @@ worker_start_failure_extra() {
     '. + {kind: $kind, runner: $runner, pane_id: $pane, tab_id: $tab, pane_tail: $tail} + $d'
 }
 
+# agent_name_elsewhere <agent> <cwd> -- Herdr agent names count for the whole
+# machine. When an agent in another directory holds the name, print a name of
+# its own for this directory; fail when the holder is ours or unknown.
+agent_name_elsewhere() {
+  local agent="$1" cwd="$2" holder own suffix
+  holder="$(exec 8>&-; herdr agent get "$agent" 2>/dev/null | jq -r '.result.agent.cwd // empty' 2>/dev/null || true)"
+  [ -n "$holder" ] || return 1
+  holder="$(cd "$holder" 2>/dev/null && pwd -P || printf '%s' "$holder")"
+  own="$(cd "$cwd" 2>/dev/null && pwd -P || printf '%s' "$cwd")"
+  case "$holder/" in "$own"/*) return 1 ;; esac
+  suffix="$(sha1_hex "$own:$agent" | cut -c1-6)"
+  printf '%s-%s\n' "$(printf '%s' "$agent" | cut -c1-25 | sed -e 's/[-_]*$//')" "$suffix"
+}
+
 # start_worker_tab_once <project> <role> <runner-json> <label> <agent> <cwd>
 # -- one native Herdr tab create/start/readiness attempt.
 start_worker_tab_once() {
   local project="$1" role="$2" runner="$3" label="$4" agent="$5" cwd="$6"
   local kind runner_name model effort ws pane tab created env_line out rc code deadline started=0 msg extra
-  local opencode_before="[]" opencode_session="" opencode_started_ms=""
+  local opencode_before="[]" opencode_session="" opencode_started_ms="" other_name=""
   kind="$(printf '%s' "$runner" | jq -r '.kind // empty')"
   runner_name="$(printf '%s' "$runner" | jq -r '.name // empty')"
   model="$(printf '%s' "$runner" | jq -r '.model // empty')"
@@ -2656,6 +2670,11 @@ start_worker_tab_once() {
       break
     fi
     code="$(printf '%s' "$out" | jq -r '.error.code // ""' 2>/dev/null || true)"
+    if [ "$code" = "agent_name_taken" ] && [ -z "$other_name" ] && other_name="$(agent_name_elsewhere "$agent" "$cwd")"; then
+      log "agent name $agent is used in another directory; starting as $other_name"
+      agent="$other_name"
+      continue
+    fi
     [ "$code" = "agent_pane_busy" ] || break
     [ "$(now_ms)" -lt "$deadline" ] || break
     log "agent start for $agent hit a busy pane; retrying"

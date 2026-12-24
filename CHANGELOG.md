@@ -4,6 +4,9 @@
   `[agent]` no longer have an effect.
 - A test command that a shell runs from a file (`bash check.sh`) is no longer
   refused with `test_command_missing`.
+- Two projects may work on changes with the same name at the same time: Herdr
+  agent names count for the whole machine, so the second worker gets a name of
+  its own instead of failing with `agent_name_taken`.
 - `boss.toml` accepts an optional `[parallel]` table (`max_changes`, `setup`,
   `worktree_dir`); invalid values fail with `invalid_parallel_config`.
 - Parallel changes in worktrees ("lanes"): a change built beside others runs in

@@ -2,13 +2,13 @@
 # Regenerate with scripts/runtime-manifest.sh --write after an
 # intentional change to runtime/bin; CI verifies it.
 974adbb3e2f6c37013380d357ec5025fedf2da1a3d99950888586985d0a12405  runtime/bin/boss
-ac190e069a6ebf3d7c4984b32c9bacd577f257e6820709e282139ff632b9b927  runtime/bin/boss-apply.sh
+dba9dfb6a65d01eea127ee44487e3adbc3e8368a38e67d2c6931ad2e089c2fcf  runtime/bin/boss-apply.sh
 8324723c32f1ed767d3324f188eec1c3ee9de53484c72f8665a3bfde97a935df  runtime/bin/boss-areas.sh
 88fd8508ede62beca4d2e1fcd468f3ce17b7f4741b3db514fd046e440a703222  runtime/bin/boss-chat.sh
 9c2af5179f0c3449a96e019c31e129294001876ed0a882c057973abfebaaacdd  runtime/bin/boss-doctor.sh
 7a32107a36923f6fae860be9ccbc9797faa6fe9525cf76ac819a7c7c35632f87  runtime/bin/boss-escalation.sh
 b62b297ec798bbd1dc39117bf2d229451f8ad54512131ff0f928b7002220ea6f  runtime/bin/boss-lanes.sh
-3e7c1276c54e5314b177dfda746a97f3d83fe986fc934e85a707ba1a79484998  runtime/bin/boss-lib.sh
+79c345cca437e57001d61ae0f8c607c18c81ff3d021a59e81e50bd454820adbb  runtime/bin/boss-lib.sh
 e73c485ee074d23011eedaed9ea7dee497b61d6e07ab343ed80efaa1d6b7611f  runtime/bin/boss-machine.sh
 fa584e2a66355836ca6307bf9861e1d325c606224392bc367670123c31398bd5  runtime/bin/boss-model.sh
 bd64c06df81518f6554e16569d22f38af34b44a993515ce0df90469d8c1eb2bb  runtime/bin/boss-request.sh

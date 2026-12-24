@@ -123,6 +123,33 @@ check_eq "worker start fail: no prompt sent" "0" "$(grep -c '^agent prompt ' "$H
 check_eq "worker start fail: retry attempts tab creates" "2" "$(grep -c '^tab create ' "$HERDR_STUB_LOG" || true)"
 check_contains "worker start fail: named error" "agent_not_ready" "$(cat "$STUB/ws-fail.err")"
 
+# Herdr agent names count for the whole machine: another project with a change of
+# the same name does not stop this one, a worker in the same project does.
+new_stub_state worker-name-other
+P_NAME="$TMP/proj-worker-name-other"
+make_project "$P_NAME" "" $'[roles]\nplan = "codex"\napply = "opencode"'
+sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_NAME/boss.toml"
+printf -- '- [ ] same-name — pending\n' >"$P_NAME/openspec/queue.md"
+mkdir -p "$TMP/other-project"
+out="$(HERDR_STUB_TAKEN_NAME=apply-same-name HERDR_STUB_TAKEN_CWD="$TMP/other-project" \
+  HERDR_AGENT_START_LOG="$STUB/name-starts" BOSS_WORKER_START_RETRIES=0 \
+  run_boss run --project "$P_NAME" --once --json)"
+check_eq "worker name elsewhere: finishes" "finished" "$(printf '%s' "$out" | jq -r '.outcome')"
+name_used="$(sed -n 's/^agent prompt \(apply-same-name[^ ]*\) .*/\1/p' "$HERDR_STUB_LOG" | sort -u)"
+check_eq "worker name elsewhere: the prompt goes to the own name only" "true" \
+  "$(printf '%s' "$name_used" | grep -qE '^apply-same-name-[0-9a-f]{6}$' && echo true || echo "false: $name_used")"
+check_contains "worker name elsewhere: log" "agent name apply-same-name is used in another directory" "$(cat "$TMP/boss.log")"
+
+new_stub_state worker-name-own
+P_NAME_OWN="$TMP/proj-worker-name-own"
+make_project "$P_NAME_OWN" "" $'[roles]\nplan = "codex"\napply = "opencode"'
+sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_NAME_OWN/boss.toml"
+printf -- '- [ ] same-name — pending\n' >"$P_NAME_OWN/openspec/queue.md"
+out="$(HERDR_STUB_TAKEN_NAME=apply-same-name HERDR_STUB_TAKEN_CWD="$P_NAME_OWN" BOSS_WORKER_START_RETRIES=0 \
+  run_boss run --project "$P_NAME_OWN" --once --json 2>/dev/null)"
+check_eq "worker name in the same project: no second worker" "prompt_failed" "$(printf '%s' "$out" | jq -r '.outcome')"
+check_eq "worker name in the same project: no apply prompt" "0" "$(grep -c '^agent prompt apply-' "$HERDR_STUB_LOG" || true)"
+
 # Dispatch output marks manual/unsupervised operation.
 new_stub_state dispatch-manual
 P_DISP="$TMP/proj-dispatch-manual"

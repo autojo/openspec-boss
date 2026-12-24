@@ -321,6 +321,10 @@ case "${1:-} ${2:-}" in
     # An agent runs in the directory of its pane, so two agents do not share one.
     start_pane=""; prev=""
     for a in "$@"; do [ "$prev" = "--pane" ] && start_pane="$a"; prev="$a"; done
+    if [ -n "${HERDR_STUB_TAKEN_NAME:-}" ] && [ "${3:-}" = "$HERDR_STUB_TAKEN_NAME" ]; then
+      printf '{"error":{"code":"agent_name_taken","message":"agent name %s is already used"}}\n' "$3"
+      exit 1
+    fi
     [ -n "$start_pane" ] && [ -f "$cwd_file.$start_pane" ] && cp "$cwd_file.$start_pane" "$cwd_file.agent-${3:-}"
     if [ -n "${HERDR_AGENT_START_LOG:-}" ]; then
       printf '%s\n' "$*" >>"$HERDR_AGENT_START_LOG"
@@ -366,6 +370,10 @@ case "${1:-} ${2:-}" in
     agent_status="${HERDR_STUB_AGENT_STATUS:-idle}"
     if [ -n "${HERDR_STUB_AGENT_STATUS_FILE:-}" ] && [ -f "$HERDR_STUB_AGENT_STATUS_FILE" ]; then
       agent_status="$(cat "$HERDR_STUB_AGENT_STATUS_FILE" 2>/dev/null || printf idle)"
+    fi
+    if [ -n "${HERDR_STUB_TAKEN_NAME:-}" ] && [ "${3:-}" = "$HERDR_STUB_TAKEN_NAME" ]; then
+      printf '{"result":{"agent":{"pane_id":"pane-other","agent_status":"idle","cwd":"%s"}}}\n' "${HERDR_STUB_TAKEN_CWD:-}"
+      exit 0
     fi
     printf '{"result":{"agent":{"pane_id":"pane-1","agent_status":"%s","agent_session":{"value":"%s"}}}}\n' "$agent_status" "${HERDR_STUB_SESSION_ID:-ses-stub}"
     ;;
