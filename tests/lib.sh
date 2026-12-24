@@ -528,6 +528,7 @@ case "${1:-} ${2:-}" in
     fi
     if [ -n "${OPENCODE_STUB_SESSION_ID:-}" ] && [ -n "${HERDR_STUB_ROUND_DIR:-}" ]; then
       now_ms="$(date +%s%3N)"
+      # Parallel workers share the message file, so it is replaced in one step.
       # A planning prompt starts with a skill; the stub worker really invokes it.
       stub_skill="$(printf '%s' "$text" | sed -n '1s#^[/$]\(openspec-[a-z-]*\).*#\1#p')"
       [ "${HERDR_STUB_SKIP_SKILL:-0}" != "1" ] || stub_skill=""
@@ -539,7 +540,8 @@ case "${1:-} ${2:-}" in
           + (if $skill == "" and $answer == "" then [] else [{"id":"msg-a","type":"assistant","time":{"created":($now+1)},
               "content":((if $skill == "" then [] else [{"type":"tool","name":"skill","state":{"status":"completed","input":{"id":$skill}}}] end)
                         + (if $answer == "" then [] else [{"type":"text","text":$answer}] end))}] end)
-          + [{"id":"msg-i","type":"idle","time":{"created":($now+2)},"outcome":"succeeded"}]),"cursor":{}}' >"$HERDR_STUB_ROUND_DIR/opencode-messages.json" 2>/dev/null || true
+          + [{"id":"msg-i","type":"idle","time":{"created":($now+2)},"outcome":"succeeded"}]),"cursor":{}}' >"$HERDR_STUB_ROUND_DIR/opencode-messages.json.$$" 2>/dev/null &&
+        mv -f "$HERDR_STUB_ROUND_DIR/opencode-messages.json.$$" "$HERDR_STUB_ROUND_DIR/opencode-messages.json" || true
     fi
     printf '{"result":{}}\n'
     ;;
@@ -771,7 +773,8 @@ case "${1:-}" in
                   + (if $skill == "" and $answer == "" then [] else [{"id":"msg-a","type":"assistant","time":{"created":($now+1)},
                       "content":((if $skill == "" then [] else [{"type":"tool","name":"skill","state":{"status":"completed","input":{"id":$skill}}}] end)
                                 + (if $answer == "" then [] else [{"type":"text","text":$answer}] end))}] end)
-                  + [{"id":"msg-i","type":"idle","time":{"created":($now+2)},"outcome":"succeeded"}]),"cursor":{}}' >"$HERDR_STUB_ROUND_DIR/opencode-messages.json" 2>/dev/null || true
+                  + [{"id":"msg-i","type":"idle","time":{"created":($now+2)},"outcome":"succeeded"}]),"cursor":{}}' >"$HERDR_STUB_ROUND_DIR/opencode-messages.json.$$" 2>/dev/null &&
+        mv -f "$HERDR_STUB_ROUND_DIR/opencode-messages.json.$$" "$HERDR_STUB_ROUND_DIR/opencode-messages.json" || true
             fi
             prompt_id="$(printf '%s' "$data" | jq -r '.id // "msg_stub"' 2>/dev/null || printf msg_stub)"
             printf '{"data":{"admittedSeq":1,"id":"%s","sessionID":"%s","delivery":"queue","timeCreated":%s}}\n' \
