@@ -6,7 +6,7 @@
 # 16. Version, manifest, generated wrappers and installer in a temporary HOME.
 new_stub_state install
 version_out="$(run_boss --version)"
-check_contains "version: names 2.14.0" "2.14.0" "$version_out"
+check_contains "version: names 3.0.0" "3.0.0" "$version_out"
 manifest_out="$("$ROOT/scripts/runtime-manifest.sh" --verify 2>&1)"; rc=$?
 check_eq "manifest: verify passes" "0" "$rc"
 check_contains "manifest: verify output" "runtime matches the manifest" "$manifest_out"
@@ -28,7 +28,7 @@ check_eq "installer: runtime installed" "present" "$([ -x "$IHOME/.local/bin/bos
 check_eq "installer: no global config created" "absent" "$([ -e "$IHOME/.config/openspec-boss/boss.toml" ] && echo present || echo absent)"
 check_eq "installer: no retired ACP binary" "absent" "$([ -e "$IHOME/.local/bin/boss-acp" ] && echo present || echo absent)"
 installed_version="$(env HOME="$IHOME" "$IHOME/.local/bin/boss" --version 2>&1)"
-check_contains "installer: installed version" "2.14.0" "$installed_version"
+check_contains "installer: installed version" "3.0.0" "$installed_version"
 check_eq "installer: request runtime installed" "present" "$([ -f "$IHOME/.local/bin/boss-request.sh" ] && echo present || echo absent)"
 uninst_out="$(env PATH="$BIN:$PATH" HOME="$IHOME" "$REAL_SHELL" "$ROOT/install.sh" --uninstall 2>&1)"; rc=$?
 check_eq "installer: uninstall succeeds" "0" "$rc"
@@ -238,5 +238,21 @@ done
 check_eq "ten rounds: the sequence of the ladder" "1:continue 2:continue 3:raise 4:continue 5:handover 6:continue 7:ask " "$rl_seq"
 check_eq "ten rounds: the round limit asks even when progressing" "round_limit" \
   "$(jq -nc --argjson l "$LADDER_RL" '{ladder: $l, step: 1, step_round: 9, round: 10, judgement: "progressing", rounds_per_step: 2, max_review_rounds: 10}' | python3 "$ROOT/runtime/lib/boss_escalation.py" decide | jq -r '.why')"
+
+# The gate finds a script that a shell runs, without an execute bit.
+CMDROOT="$TMP/cmd-available"
+mkdir -p "$CMDROOT/scripts"
+printf 'echo "1 passed"\n' >"$CMDROOT/check.sh"
+printf 'echo "1 passed"\n' >"$CMDROOT/scripts/check.sh"
+chmod 644 "$CMDROOT/check.sh" "$CMDROOT/scripts/check.sh"
+cmd_available() {
+  bash -c '. "$1/runtime/bin/boss-lib.sh"; test_command_available "$2" "$3" && echo yes || echo no' _ "$ROOT" "$CMDROOT" "$1" 2>/dev/null
+}
+for c in "bash check.sh" "bash scripts/check.sh --fast" "nice -n 5 bash -e check.sh" "sh $CMDROOT/check.sh" "bash -lc 'echo ok'"; do
+  check_eq "test command available: $c" "yes" "$(cmd_available "$c")"
+done
+for c in "bash missing.sh" "bash scripts/missing.sh" "bash" "check.sh" "scripts/check.sh"; do
+  check_eq "test command missing: $c" "no" "$(cmd_available "$c")"
+done
 
 finish_case

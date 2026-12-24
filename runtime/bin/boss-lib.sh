@@ -5,7 +5,7 @@
 
 set -u
 
-BOSS_VERSION="2.14.0"
+BOSS_VERSION="3.0.0"
 
 # Private per-process cache file for the validated project configuration.
 # runtime/bin/boss creates it with mktemp (mode 0600) and removes it on exit;
@@ -5881,12 +5881,18 @@ test_command_available() {
         command -v "$tok" >/dev/null 2>&1 || return 1
         while [ "$n" -lt "${#toks[@]}" ]; do
           case "${toks[$n]}" in
-            -c) return 0 ;;
+            -c|-[a-z]*c) return 0 ;;
             -*) n=$((n + 1)) ;;
             *) break ;;
           esac
         done
-        continue
+        [ "$n" -lt "${#toks[@]}" ] || return 1
+        # The shell reads its script: a file in the project needs no execute bit.
+        case "${toks[$n]}" in
+          /*) [ -f "${toks[$n]}" ] ;;
+          *) [ -f "$root/${toks[$n]}" ] || command -v "${toks[$n]}" >/dev/null 2>&1 ;;
+        esac
+        return $?
         ;;
       *)
         test_command_token_available "$root" "$tok"
