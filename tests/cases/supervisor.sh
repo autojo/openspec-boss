@@ -80,14 +80,15 @@ make_project "$P_SUP_SC"
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_SUP_SC/boss.toml"
 printf -- '- [ ] sup-sc — pending\n' >"$P_SUP_SC/openspec/queue.md"
 env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" BOSS_LOG_FILE="$TMP/boss.log" HERDR_ENV=1 \
-  BOSS_SUPERVISOR_POLL_MS=50 HERDR_APPLY_SLEEP_S=2 \
+  BOSS_SUPERVISOR_POLL_MS=50 HERDR_APPLY_SLEEP_S=5 \
   bash "$ROOT/runtime/bin/boss" supervise --project "$P_SUP_SC" >"$STUB/sc.out" 2>"$STUB/sc.err" &
 sc_pid=$!
 wait_for_bg "supervisor stop-child: apply phase reached" '[ -f "$P_SUP_SC/.boss/state.json" ] && [ "$(jq -r ".phase // empty" "$P_SUP_SC/.boss/state.json")" = "apply" ]' "$sc_pid"
 kill -TERM "$sc_pid"
 wait_for_bg "supervisor stop-child: stop through signal" '[ -f "$P_SUP_SC/.boss/supervisor.stop" ]' "$sc_pid"
-check_eq "supervisor stop-child: status while waiting" "stopping" "$(run_boss status --project "$P_SUP_SC" --json | jq -r '.supervisor.status')"
-check_eq "supervisor stop-child: run lock still held" "true" "$(run_boss status --project "$P_SUP_SC" --json | jq -r '.lock.held')"
+sc_status="$(run_boss status --project "$P_SUP_SC" --json)"
+check_eq "supervisor stop-child: status while waiting" "stopping" "$(jq -r '.supervisor.status' <<<"$sc_status")"
+check_eq "supervisor stop-child: run lock still held" "true" "$(jq -r '.lock.held' <<<"$sc_status")"
 wait_bounded "$sc_pid" 15; sc_rc=$?
 check_eq "supervisor stop-child: exits zero" "0" "$sc_rc"
 check_eq "supervisor stop-child: supervisor stopped" "stopped" "$(jq -r '.status' "$P_SUP_SC/.boss/supervisor.json")"
