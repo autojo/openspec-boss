@@ -8,7 +8,7 @@
 new_stub_state opencode-evidence
 cat >"$STUB/oc-api-idle.sh" <<'EOF'
 #!/usr/bin/env bash
-now="$(date +%s%3N)"
+now="$(test_now_ms)"
 printf '{"data":{"id":"%s","model":{"id":"deepseek-flash","providerID":"deepseek","variant":"max"},"time":{"busy":%s,"idle":%s}}}\n' "$OPENCODE_STUB_SESSION_ID" "$now" "$now"
 EOF
 chmod +x "$STUB/oc-api-idle.sh"
@@ -54,7 +54,7 @@ printf -- '- [ ] oc-clean — pending\n' >"$P_OC_CLEAN/openspec/queue.md"
 cat >"$STUB/clean-hook.sh" <<EOF
 #!/usr/bin/env bash
 text="\${1:-}"
-now="\$(date +%s%3N)"
+now="\$(test_now_ms)"
 nonce="\$(printf '%s' "\$text" | sed -n 's/.*Delivery tag (ignore): //p' | head -n 1)"
 jq -nc --argjson now "\$now" --arg nonce "\$nonce" '[{id:"u1",type:"user",time:{created:\$now},text:("prompt " + \$nonce)},{id:"i1",type:"idle",time:{created:\$now},outcome:"succeeded"}]' >"$STUB/messages.json"
 EOF
@@ -76,14 +76,14 @@ sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OC_STEER/boss.
 printf -- '- [ ] oc-steer — pending\n' >"$P_OC_STEER/openspec/queue.md"
 cat >"$STUB/oc-api-steered.sh" <<'EOF'
 #!/usr/bin/env bash
-now="$(date +%s%3N)"
+now="$(test_now_ms)"
 printf '{"data":{"id":"%s","model":{"id":"deepseek-flash","providerID":"deepseek","variant":"max"},"time":{"busy":%s,"idle":%s}}}\n' "$OPENCODE_STUB_SESSION_ID" "$((now - 3600000))" "$now"
 EOF
 chmod +x "$STUB/oc-api-steered.sh"
 cat >"$STUB/steer-hook.sh" <<EOF
 #!/usr/bin/env bash
 text="\${1:-}"
-now="\$(date +%s%3N)"
+now="\$(test_now_ms)"
 nonce="\$(printf '%s' "\$text" | sed -n 's/.*Delivery tag (ignore): //p' | head -n 1)"
 jq -nc --argjson now "\$now" --arg nonce "\$nonce" '[{id:"u1",type:"user",time:{created:\$now},text:("prompt " + \$nonce)},{id:"i1",type:"idle",time:{created:\$now},outcome:"succeeded"}]' >"$STUB/messages.json"
 EOF
@@ -108,7 +108,7 @@ printf -- '- [ ] oc-stale — pending\n' >"$P_OC_STALE/openspec/queue.md"
 cat >"$STUB/stale-hook.sh" <<EOF
 #!/usr/bin/env bash
 text="\${1:-}"
-now="\$(date +%s%3N)"
+now="\$(test_now_ms)"
 nonce="\$(printf '%s' "\$text" | sed -n 's/.*Delivery tag (ignore): //p' | head -n 1)"
 jq -nc --argjson now "\$now" --arg nonce "\$nonce" '[{id:"old",type:"idle",time:{created:(\$now - 10000)},outcome:"succeeded"},{id:"u1",type:"user",time:{created:\$now},text:("prompt " + \$nonce)}]' >"$STUB/messages.json"
 EOF
@@ -142,13 +142,13 @@ printf '{"data":[]}' >"$STUB/jobs.json"
 cat >"$STUB/job-hook.sh" <<EOF
 #!/usr/bin/env bash
 text="\${1:-}"
-now="\$(date +%s%3N)"
+now="\$(test_now_ms)"
 nonce="\$(printf '%s' "\$text" | sed -n 's/.*Delivery tag (ignore): //p' | head -n 1)"
 jq -nc --argjson now "\$now" --arg nonce "\$nonce" '[{id:"u1",type:"user",time:{created:\$now},text:("prompt " + \$nonce)},{id:"i1",type:"idle",time:{created:\$now},outcome:"succeeded"}]' >"$STUB/messages.json"
 printf '{"data":[{"id":"job-1","status":"running"}]}' >"$STUB/jobs.json"
 ( sleep 0.4
   printf '{"data":[]}' >"$STUB/jobs.json"
-  now2="\$(date +%s%3N)"
+  now2="\$(test_now_ms)"
   jq -nc --argjson now "\$now" --argjson now2 "\$now2" --arg nonce "\$nonce" '[{id:"u1",type:"user",time:{created:\$now},text:("prompt " + \$nonce)},{id:"i1",type:"idle",time:{created:\$now},outcome:"succeeded"},{id:"i2",type:"idle",time:{created:\$now2},outcome:"succeeded"}]' >"$STUB/messages.json"
   : >"$STUB/jobs-cleared"
 ) >/dev/null 2>&1 &

@@ -17,7 +17,7 @@ sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_CSE/boss.toml"
 printf -- '- [ ] codex-early — pending\n' >"$P_CSE/openspec/queue.md"
 mkdir -p "$STUB/codex-early/2026/12/22"
 EARLY_SESSION="$STUB/codex-early/2026/12/22/rollout-ses-early.jsonl"
-printf '{"type":"session_meta","payload":{"id":"ses-early"},"timestamp":%s}\n' "$(date +%s%3N)" >"$EARLY_SESSION"
+printf '{"type":"session_meta","payload":{"id":"ses-early"},"timestamp":%s}\n' "$(test_now_ms)" >"$EARLY_SESSION"
 cat >"$STUB/early-hook.sh" <<'EOF'
 #!/usr/bin/env bash
 text="${1:-}"; dir="${2:-}"
@@ -25,14 +25,14 @@ case "$text" in *"Propose the change"*) ;; *) exit 0 ;; esac
 session="$CODEX_EARLY_SESSION"
 change="$(printf '%s\n' "$text" | sed -n 's/.*change "\([^"]*\)".*/\1/p' | head -n 1)"
 [ -n "$change" ] || exit 0
-printf '{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"cat .agents/skills/openspec-propose/SKILL.md"},"timestamp":%s}\n' "$(date +%s%3N)" >>"$session"
+printf '{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"cat .agents/skills/openspec-propose/SKILL.md"},"timestamp":%s}\n' "$(test_now_ms)" >>"$session"
 (
   for i in 1 2 3 4 5 6 7 8; do
     sleep 0.15
-    printf '{"type":"event_msg","payload":{"type":"token_count"},"timestamp":%s}\n' "$(date +%s%3N)" >>"$session"
+    printf '{"type":"event_msg","payload":{"type":"token_count"},"timestamp":%s}\n' "$(test_now_ms)" >>"$session"
   done
   sleep 0.1
-  printf '{"type":"event_msg","payload":{"type":"task_complete"},"timestamp":%s}\n' "$(date +%s%3N)" >>"$session"
+  printf '{"type":"event_msg","payload":{"type":"task_complete"},"timestamp":%s}\n' "$(test_now_ms)" >>"$session"
 ) >/dev/null 2>&1 &
 (
   sleep 0.45
@@ -69,7 +69,7 @@ make_project "$P_CSQ" "" $'[roles]\nplan = "codex"\napply = "claude"'
 sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_CSQ/boss.toml"
 printf -- '- [ ] codex-quiet — pending\n' >"$P_CSQ/openspec/queue.md"
 mkdir -p "$STUB/codex-quiet/2026/12/22"
-printf '{"type":"session_meta","payload":{"id":"ses-quiet"},"timestamp":%s}\n' "$(date +%s%3N)" >"$STUB/codex-quiet/2026/12/22/rollout-ses-quiet.jsonl"
+printf '{"type":"session_meta","payload":{"id":"ses-quiet"},"timestamp":%s}\n' "$(test_now_ms)" >"$STUB/codex-quiet/2026/12/22/rollout-ses-quiet.jsonl"
 out="$(HERDR_STUB_SESSION_ID=ses-quiet BOSS_CODEX_SESSIONS_DIR="$STUB/codex-quiet" \
   BOSS_CODEX_SETTLE_QUIET_MS=200 BOSS_CODEX_SETTLE_POLL_MS=50 BOSS_ARTIFACT_GUARD_POLL_MS=50 \
   run_boss run --project "$P_CSQ" --once --json)"
@@ -128,7 +128,7 @@ make_project "$P_CSS" "" $'[roles]\nplan = "codex"\napply = "opencode"'
 printf -- '- [ ] codex-stuck — pending\n' >"$P_CSS/openspec/queue.md"
 mkdir -p "$STUB/codex-stuck/2026/12/22"
 STUCK_SESSION="$STUB/codex-stuck/2026/12/22/rollout-ses-stuck.jsonl"
-printf '{"type":"session_meta","payload":{"id":"ses-stuck"},"timestamp":%s}\n' "$(date +%s%3N)" >"$STUCK_SESSION"
+printf '{"type":"session_meta","payload":{"id":"ses-stuck"},"timestamp":%s}\n' "$(test_now_ms)" >"$STUCK_SESSION"
 cat >"$STUB/stuck-hook.sh" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in *"Propose the change"*) ;; *) exit 0 ;; esac
@@ -136,7 +136,7 @@ printf 'working' >"$HERDR_STUB_AGENT_STATUS_FILE"
 (
   i=0
   while [ "$i" -lt 100 ]; do
-    printf '{"type":"event_msg","payload":{"type":"token_count"},"timestamp":%s}\n' "$(date +%s%3N)" >>"$CODEX_STUCK_SESSION"
+    printf '{"type":"event_msg","payload":{"type":"token_count"},"timestamp":%s}\n' "$(test_now_ms)" >>"$CODEX_STUCK_SESSION"
     i=$((i + 1))
     [ -f "$CODEX_STUCK_STOP" ] && break
     sleep 0.1
@@ -167,7 +167,7 @@ new_stub_state artifact-guard-late
 P_AGL="$TMP/proj-artifact-guard-late"
 make_project "$P_AGL"
 mkdir -p "$P_AGL/.boss"
-AGL_STARTED="$(date +%s%3N)"
+AGL_STARTED="$(test_now_ms)"
 jq -n --argjson sm "$AGL_STARTED" '{version:1, active_change:"guard-late", phase:"explore", branch:"boss/guard-late",
   status:"running", paused:false,
   workers:{plan:{kind:"codex", agent:"plan-guard-late", pane_id:"pane-guard",
@@ -207,7 +207,7 @@ new_stub_state artifact-guard-extend
 P_AGX="$TMP/proj-artifact-guard-extend"
 make_project "$P_AGX"
 mkdir -p "$P_AGX/.boss"
-AGX_STARTED="$(date +%s%3N)"
+AGX_STARTED="$(test_now_ms)"
 jq -n --argjson sm "$AGX_STARTED" '{version:1, active_change:"guard-extend", phase:"explore", branch:"boss/guard-extend",
   status:"running", paused:false,
   workers:{plan:{kind:"codex", agent:"plan-guard-extend", pane_id:"pane-guard",
@@ -248,7 +248,7 @@ new_stub_state artifact-guard-gap
 P_AGG="$TMP/proj-artifact-guard-gap"
 make_project "$P_AGG"
 mkdir -p "$P_AGG/.boss" "$STUB/codex-gap/2026/12/22"
-AGG_STARTED="$(date +%s%3N)"
+AGG_STARTED="$(test_now_ms)"
 AGG_OLD=$((AGG_STARTED - 60000))
 printf '{"type":"session_meta","payload":{"id":"ses-gap"},"timestamp":%s}\n{"type":"event_msg","payload":{"type":"task_complete"},"timestamp":%s}\n' \
   "$AGG_OLD" "$AGG_OLD" >"$STUB/codex-gap/2026/12/22/rollout-ses-gap.jsonl"
@@ -290,7 +290,7 @@ new_stub_state artifact-guard-claude
 P_AGC="$TMP/proj-artifact-guard-claude"
 make_project "$P_AGC"
 mkdir -p "$P_AGC/.boss"
-AGC_STARTED="$(date +%s%3N)"
+AGC_STARTED="$(test_now_ms)"
 jq -n --argjson sm "$AGC_STARTED" '{version:1, active_change:"guard-claude", phase:"explore", branch:"boss/guard-claude",
   status:"running", paused:false,
   workers:{plan:{kind:"claude", agent:"plan-guard-claude", pane_id:"pane-guard",
@@ -333,7 +333,7 @@ new_stub_state artifact-guard-extend-deadline
 P_AGE="$TMP/proj-artifact-guard-extend-deadline"
 make_project "$P_AGE"
 mkdir -p "$P_AGE/.boss"
-AGE_STARTED="$(date +%s%3N)"
+AGE_STARTED="$(test_now_ms)"
 jq -n --argjson sm "$AGE_STARTED" '{version:1, active_change:"guard-deadline", phase:"explore", branch:"boss/guard-deadline",
   status:"running", paused:false,
   workers:{plan:{kind:"codex", agent:"plan-guard-deadline", pane_id:"pane-guard",

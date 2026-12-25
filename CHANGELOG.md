@@ -1,3 +1,11 @@
+## 3.0.3
+
+- `BOSS_VERSION` is `3.0.3`.
+- Times in milliseconds are right on systems with uutils `date`, such as Ubuntu
+  26.04. About one time in ten was up to a second in the future there; a new
+  OpenCode session then looked older than its worker and the change stopped with
+  `model_mismatch`.
+
 ## 3.0.2
 
 - `BOSS_VERSION` is `3.0.2`.

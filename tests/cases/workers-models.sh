@@ -59,7 +59,7 @@ n=0
 [ -f "$count_file" ] && n="$(cat "$count_file" 2>/dev/null || printf 0)"
 n=$((n + 1))
 printf '%s\n' "$n" >"$count_file"
-now="$(date +%s%3N)"
+now="$(test_now_ms)"
 if [ "$n" -le 1 ]; then
   printf '{"data":{"id":"%s","model":{"id":"deepseek-flash","providerID":"deepseek","variant":"max"},"time":{"busy":%s,"idle":%s}}}\n' "$OPENCODE_STUB_SESSION_ID" "$now" "$((now - 10000))"
 else

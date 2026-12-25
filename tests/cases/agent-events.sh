@@ -143,24 +143,24 @@ new_stub_state event-lock
 P_EL="$TMP/proj-event-lock"
 make_project "$P_EL"
 mkdir -p "$P_EL/.boss/events.lock.d"
-el_start="$(date +%s%3N)"
+el_start="$(test_now_ms)"
 env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" bash -c '
   . "$1/runtime/bin/boss-lib.sh"
   event_emit "$2" "change-started" "lock-change" "explore" "started" "" "empty lock recovery" "{}" "" || true
 ' _ "$ROOT" "$P_EL"
-el_ms=$(( $(date +%s%3N) - el_start ))
+el_ms=$(( $(test_now_ms) - el_start ))
 check_eq "event lock: empty stale lock reclaimed and event appended" "1" "$(wc -l <"$P_EL/.boss/events.jsonl" | tr -d ' ')"
 check_eq "event lock: empty lock recovery is bounded" "true" "$([ "$el_ms" -lt 6000 ] && echo true || echo false)"
 sleep 10 &
 el_holder=$!
 mkdir -p "$P_EL/.boss/events.lock.d"
 printf '%s\n' "$el_holder" >"$P_EL/.boss/events.lock.d/pid"
-el_start="$(date +%s%3N)"
+el_start="$(test_now_ms)"
 env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" bash -c '
   . "$1/runtime/bin/boss-lib.sh"
   event_emit "$2" "change-archived" "lock-change" "archive" "archived" "" "contended lock fallback" "{}" "sha-lock" || true
 ' _ "$ROOT" "$P_EL"
-el_ms=$(( $(date +%s%3N) - el_start ))
+el_ms=$(( $(test_now_ms) - el_start ))
 kill "$el_holder" 2>/dev/null || true
 wait "$el_holder" 2>/dev/null || true
 rm -rf "$P_EL/.boss/events.lock.d"

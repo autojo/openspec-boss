@@ -7,7 +7,7 @@
 new_stub_state worker-resilience
 cat >"$STUB/oc-api-now.sh" <<'EOF'
 #!/usr/bin/env bash
-now="$(date +%s%3N)"
+now="$(test_now_ms)"
 printf '{"data":{"id":"%s","model":{"id":"deepseek-flash","providerID":"deepseek","variant":"max"},"time":{"busy":%s,"idle":%s}}}\n' "$OPENCODE_STUB_SESSION_ID" "$now" "$now"
 EOF
 chmod +x "$STUB/oc-api-now.sh"
@@ -19,7 +19,7 @@ git -C "$P_FP" add openspec/changes/fp-one
 git -C "$P_FP" commit -qm "seed fp-one"
 seed_quota_active_state "$P_FP" "fp-one" apply
 fp_now="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-fp_now_ms=$(( $(date +%s%3N) - 60000 ))
+fp_now_ms=$(( $(test_now_ms) - 60000 ))
 fp_new="$(runner_fp "$P_FP" opencode)"
 jq --arg fp "stale-fingerprint" --arg at "$fp_now" --argjson ms "$fp_now_ms" '
   .workers.apply = {role:"apply", agent:"apply-fp-one", kind:"opencode", runner:"opencode",

@@ -351,7 +351,7 @@ printf '{"data":{"ses-pfi":{"type":"running"}}}' >"$STUB/active.json"
 (
   sleep 0.7
   printf '{"data":{}}' >"$STUB/active.json"
-  flip_now="$(date +%s%3N)"
+  flip_now="$(test_now_ms)"
   printf '{"data":{"id":"ses-pfi","model":{"id":"deepseek-flash","providerID":"deepseek","variant":"max"},"time":{"busy":%s,"idle":%s},"outcome":"succeeded"}}\n' "$((flip_now - 500))" "$flip_now" >"$STUB/detail.json"
 ) &
 pfi_flip=$!

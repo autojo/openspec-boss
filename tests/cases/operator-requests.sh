@@ -142,7 +142,7 @@ sed -i 's|^command = .*|command = "echo 2 passed, 0 failed"|' "$P_OR_WT/boss.tom
 printf -- '- [ ] or-wt — pending\n' >"$P_OR_WT/openspec/queue.md"
 cat >"$STUB/or-busy-api.sh" <<EOF
 #!/usr/bin/env bash
-now="\$(date +%s%3N)"
+now="\$(test_now_ms)"
 if [ ! -f "$STUB/or-busy-prompt" ]; then
   printf '{"data":{"id":"%s","model":{"id":"deepseek-flash","providerID":"deepseek","variant":"max"},"time":{"busy":%s,"idle":%s}}}\n' "\$OPENCODE_STUB_SESSION_ID" "\$now" "\$now"
   exit 0

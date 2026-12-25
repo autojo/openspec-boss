@@ -12,7 +12,7 @@ git -C "$P_OC_LATE" add openspec/changes/oc-late
 git -C "$P_OC_LATE" commit -qm "seed oc-late"
 cat >"$STUB/oc-api-now.sh" <<'EOF'
 #!/usr/bin/env bash
-now="$(date +%s%3N)"
+now="$(test_now_ms)"
 printf '{"data":{"id":"%s","model":{"id":"deepseek-flash","providerID":"deepseek","variant":"max"},"time":{"busy":%s,"idle":%s}}}\n' "$OPENCODE_STUB_SESSION_ID" "$now" "$now"
 EOF
 chmod +x "$STUB/oc-api-now.sh"
@@ -56,7 +56,7 @@ for foreign in older chat; do
   seed_change "$P_OC_FOREIGN" "oc-foreign"
   git -C "$P_OC_FOREIGN" add openspec/changes/oc-foreign
   git -C "$P_OC_FOREIGN" commit -qm "seed oc-foreign"
-  created=$(( $(date +%s%3N) - 60000 ))
+  created=$(( $(test_now_ms) - 60000 ))
   if [ "$foreign" = chat ]; then
     created=$(( created + 600000 ))
     mkdir -p "$P_OC_FOREIGN/.boss"
@@ -79,7 +79,7 @@ seed_change "$P_OC_REUSE" "oc-reuse"
 git -C "$P_OC_REUSE" add openspec/changes/oc-reuse
 git -C "$P_OC_REUSE" commit -qm "seed oc-reuse"
 git -C "$P_OC_REUSE" checkout -q -b boss/oc-reuse
-started_ms=$(( $(date +%s%3N) - 60000 ))
+started_ms=$(( $(test_now_ms) - 60000 ))
 started_iso="$(date '+%Y-%m-%dT%H:%M:%S%z')"
 mkdir -p "$P_OC_REUSE/.boss"
 jq -n --arg change "oc-reuse" --arg branch "boss/oc-reuse" --arg started "$started_iso" --argjson sms "$started_ms" '
@@ -170,7 +170,7 @@ printf -- '- [ ] oc-blocks — pending\n' >"$P_OC_BLOCKS/openspec/queue.md"
 cat >"$STUB/oc-api-block.sh" <<EOF
 #!/usr/bin/env bash
 count_file="\$OPENCODE_STUB_API_COUNT"
-now="\$(date +%s%3N)"
+now="\$(test_now_ms)"
 if [ -f "$STUB/settled-marker" ]; then
   printf '{"data":{"id":"%s","model":{"id":"deepseek-flash","providerID":"deepseek","variant":"max"},"time":{"busy":%s,"idle":%s}}}\n' "\$OPENCODE_STUB_SESSION_ID" "\$now" "\$now"
   exit 0
@@ -213,7 +213,7 @@ P_GRACE_S="$TMP/proj-opencode-grace-session"
 make_project "$P_GRACE_S" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
 cat >"$STUB/oc-api-now.sh" <<'EOF'
 #!/usr/bin/env bash
-now="$(date +%s%3N)"
+now="$(test_now_ms)"
 printf '{"data":{"id":"%s","model":{"id":"deepseek-flash","providerID":"deepseek","variant":"max"},"time":{"busy":%s,"idle":%s}}}\n' "$OPENCODE_STUB_SESSION_ID" "$now" "$now"
 EOF
 chmod +x "$STUB/oc-api-now.sh"
@@ -289,7 +289,7 @@ EOF
 chmod +x "$STUB/late-hook.sh"
 cat >"$STUB/oc-api-late.sh" <<EOF
 #!/usr/bin/env bash
-now="\$(date +%s%3N)"
+now="\$(test_now_ms)"
 if ! grep -q "OpenSpec apply workflow" "$STUB/late-prompt" 2>/dev/null; then
   printf '{"data":{"id":"%s","model":{"id":"deepseek-flash","providerID":"deepseek","variant":"max"},"time":{"busy":%s,"idle":%s}}}\n' "\$OPENCODE_STUB_SESSION_ID" "\$now" "\$now"
   exit 0

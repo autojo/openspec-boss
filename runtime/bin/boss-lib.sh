@@ -5,7 +5,7 @@
 
 set -u
 
-BOSS_VERSION="3.0.2"
+BOSS_VERSION="3.0.3"
 
 # Private per-process cache file for the validated project configuration.
 # runtime/bin/boss creates it with mktemp (mode 0600) and removes it on exit;
@@ -69,10 +69,17 @@ PY
 
 now_ms() {
   local out
-  out="$(date +%s%3N 2>/dev/null || true)"
+  # Not "date +%s%3N": uutils date (Ubuntu 26.04) drops leading zeros of the
+  # milliseconds, which moves about one time in ten into the future.
+  if [ -n "${EPOCHREALTIME:-}" ]; then
+    out="${EPOCHREALTIME//[!0-9]/}"
+    printf '%s\n' "${out%???}"
+    return 0
+  fi
+  out="$(date +%s%N 2>/dev/null || true)"
   case "$out" in
     *[!0-9]*|"") printf '%s\n' "$(( $(date +%s) * 1000 ))" ;;
-    *) printf '%s\n' "$out" ;;
+    *) printf '%s\n' "${out%??????}" ;;
   esac
 }
 

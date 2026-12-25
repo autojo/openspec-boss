@@ -366,7 +366,7 @@ git -C "$P_PIN_LF" commit -qm "seed pin-lf"
 seed_quota_active_state "$P_PIN_LF" "pin-lf" apply
 PIN_LF_FP="$(bash -c '. "$1/runtime/bin/boss-lib.sh"; cfg="$(config_json "$2")"; r="$(printf "%s" "$cfg" | jq -c ".runners[\"opencode\"] + {name: \"opencode\"}")"; runner_config_fingerprint "$r"' _ "$ROOT" "$P_PIN_LF")"
 PIN_LF_AT="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-PIN_LF_MS=$(( $(date +%s%3N) - 60000 ))
+PIN_LF_MS=$(( $(test_now_ms) - 60000 ))
 jq --arg at "$PIN_LF_AT" --argjson ms "$PIN_LF_MS" --arg fp "$PIN_LF_FP" '
   .workers.apply = {role:"apply", agent:"apply-pin-lf", kind:"opencode", runner:"opencode",
     tab_id:"tab-pin-lf", pane_id:"pane-pin-lf", started_at:$at, started_ms:$ms,

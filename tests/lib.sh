@@ -78,6 +78,14 @@ check_not_contains() {
     *) ok ;;
   esac
 }
+# test_now_ms -- milliseconds since 1970; exported because the stubs use it.
+# date is no choice: macOS has no %N and uutils date gets %3N wrong.
+test_now_ms() {
+  local t="${EPOCHREALTIME:-}"
+  if [ -n "$t" ]; then t="${t//[!0-9]/}"; printf '%s\n' "${t%???}"
+  else perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; fi
+}
+export -f test_now_ms
 # self_pid -- pid of the calling (sub)shell; bash 3.2 on macOS has no BASHPID.
 # Only for use inside $( ).
 self_pid() { exec sh -c 'echo "$PPID"'; }
@@ -341,7 +349,7 @@ case "${1:-} ${2:-}" in
       printf '9100 1 0:00 0:01 %s %s\n' "${HERDR_STUB_PS_AGENT:-claude}" "$*" >"$HERDR_STUB_PS_FILE"
     fi
     if [ -n "${HERDR_STUB_ROUND_DIR:-}" ]; then
-      oc_now_ms="$(date +%s%3N)"
+      oc_now_ms="$(test_now_ms)"
       # Like the real OpenCode, every start creates a session of its own.
       oc_n=$(( $(cat "$HERDR_STUB_ROUND_DIR/opencode-default-session.count" 2>/dev/null || printf 0) + 1 ))
       printf '%s\n' "$oc_n" >"$HERDR_STUB_ROUND_DIR/opencode-default-session.count"
@@ -541,7 +549,7 @@ case "${1:-} ${2:-}" in
       "$HERDR_PROMPT_HOOK" "$text" "$PWD" >/dev/null 2>&1 || true
     fi
     if [ -n "${OPENCODE_STUB_SESSION_ID:-}" ] && [ -n "${HERDR_STUB_ROUND_DIR:-}" ]; then
-      now_ms="$(date +%s%3N)"
+      now_ms="$(test_now_ms)"
       # Parallel workers share the message file, so it is replaced in one step.
       # A planning prompt starts with a skill; the stub worker really invokes it.
       stub_skill="$(printf '%s' "$text" | sed -n '1s#^[/$]\(openspec-[a-z-]*\).*#\1#p')"
@@ -591,7 +599,7 @@ case "${1:-}" in
       fi
       if [ -n "${OPENCODE_STUB_SESSION_ID:-}" ]; then
         if [ -z "${OPENCODE_STUB_SESSION_MARKER:-}" ] || [ -f "$OPENCODE_STUB_SESSION_MARKER" ]; then
-          now_ms="$(date +%s%3N)"
+          now_ms="$(test_now_ms)"
           created="${OPENCODE_STUB_SESSION_CREATED_MS:-$now_ms}"
           updated="${OPENCODE_STUB_SESSION_UPDATED_MS:-$now_ms}"
           printf '[{"id":"%s","directory":"%s","created":%s,"updated":%s}]\n' "$OPENCODE_STUB_SESSION_ID" "${OPENCODE_STUB_SESSION_DIR:-$PWD}" "$created" "$updated"
@@ -667,7 +675,7 @@ case "${1:-}" in
             exit 0
           fi
           if [ "${OPENCODE_STUB_API_SCRIPT_PATHS:-0}" != "1" ]; then
-            now_ms="$(date +%s%3N)"
+            now_ms="$(test_now_ms)"
             printf '{"data":[{"id":"msg-u","type":"user","time":{"created":%s},"text":"stub prompt"},{"id":"msg-i","type":"idle","time":{"created":%s},"outcome":"succeeded"}],"cursor":{}}\n' "$now_ms" "$((now_ms + 1))"
             exit 0
           fi
@@ -778,7 +786,7 @@ case "${1:-}" in
               exit "$rc"
             fi
             if [ -n "${HERDR_STUB_ROUND_DIR:-}" ]; then
-              now_ms="$(date +%s%3N)"
+              now_ms="$(test_now_ms)"
               stub_skill="$(printf '%s' "$text" | sed -n '1s#^[/$]\(openspec-[a-z-]*\).*#\1#p')"
               [ "${HERDR_STUB_SKIP_SKILL:-0}" != "1" ] || stub_skill=""
               stub_answer="${HERDR_STUB_ANSWER-}"
@@ -794,7 +802,7 @@ case "${1:-}" in
             fi
             prompt_id="$(printf '%s' "$data" | jq -r '.id // "msg_stub"' 2>/dev/null || printf msg_stub)"
             printf '{"data":{"admittedSeq":1,"id":"%s","sessionID":"%s","delivery":"queue","timeCreated":%s}}\n' \
-              "$prompt_id" "$sid_part" "$(date +%s%3N)"
+              "$prompt_id" "$sid_part" "$(test_now_ms)"
           else
             printf '{"data":{"admittedSeq":1,"sessionID":"%s"}}\n' "$sid_part"
           fi
