@@ -211,13 +211,16 @@ P_NU="$TMP/proj-nonutf8"
 make_project "$P_NU"
 printf -- '- [ ] nu-one — pending\n' >"$P_NU/openspec/queue.md"
 nu_name=$'\xff.txt'
-printf 'operator bytes\n' >"$P_NU/$nu_name"
+if ! { printf 'operator bytes\n' >"$P_NU/$nu_name"; } 2>/dev/null; then
+  # APFS refuses such a name; the same path in the index is just as dirty.
+  git -C "$P_NU" update-index --add --cacheinfo "100644,$(printf 'operator bytes\n' | git -C "$P_NU" hash-object -w --stdin),$nu_name"
+fi
 out="$(run_boss run --project "$P_NU" --once --json)"
 check_eq "nonutf8: outcome dirty_workspace" "dirty_workspace" "$(printf '%s' "$out" | jq -r '.outcome')"
 check_eq "nonutf8: active null" "null" "$(printf '%s' "$out" | jq -r '.active_change // "null"')"
 check_eq "nonutf8: not archived" "0" "$(printf '%s' "$out" | jq -r '.archived | length')"
 check_eq "nonutf8: dirty path reported" "1" "$(printf '%s' "$out" | jq -r '(.last_result.paths // []) | if length > 0 then "1" else "0" end')"
-check_contains "nonutf8: operator bytes kept" "operator bytes" "$(cat "$P_NU/$nu_name")"
+check_contains "nonutf8: operator bytes kept" "operator bytes" "$(cat "$P_NU/$nu_name" 2>/dev/null || git -C "$P_NU" show ":$nu_name")"
 
 new_stub_state snaperr
 P_SE="$TMP/proj-snapshot-error"

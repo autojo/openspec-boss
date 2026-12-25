@@ -191,7 +191,7 @@ printf -- '- [ ] sup-lock — pending\n' >"$P_SUP_LOCK/openspec/queue.md"
 mkdir -p "$P_SUP_LOCK/.boss"
 (
   flock -x 8
-  printf '%s\n' "$BASHPID" >"$P_SUP_LOCK/.boss/run.lock"
+  printf '%s\n' "$(self_pid)" >"$P_SUP_LOCK/.boss/run.lock"
   touch "$STUB/lock-ready"
   wait_for '[ -f "$STUB/lock-release" ]'
 ) 8<>"$P_SUP_LOCK/.boss/run.lock" &
@@ -266,7 +266,7 @@ seed_quota_active_state "$P_FOREIGN" foreign-suite test
 mkdir -p "$STATE/locks"
 (
   flock -x 9
-  printf '{"project":"other-project","pid":%s}\n' "$BASHPID" >"$STATE/locks/suite.lock"
+  printf '{"project":"other-project","pid":%s}\n' "$(self_pid)" >"$STATE/locks/suite.lock"
   touch "$STUB/foreign-ready"
   wait_for '[ -f "$STUB/foreign-release" ]'
 ) 9<>"$STATE/locks/suite.lock" &

@@ -78,6 +78,9 @@ check_not_contains() {
     *) ok ;;
   esac
 }
+# self_pid -- pid of the calling (sub)shell; bash 3.2 on macOS has no BASHPID.
+# Only for use inside $( ).
+self_pid() { exec sh -c 'echo "$PPID"'; }
 wait_for() {
   local i=0
   while [ "$i" -lt 1200 ]; do

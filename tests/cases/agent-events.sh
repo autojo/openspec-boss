@@ -282,7 +282,7 @@ jq --arg at "$old_at" '
 ' "$P_HBD/.boss/state.json" >"$P_HBD/.boss/state.json.tmp" && mv "$P_HBD/.boss/state.json.tmp" "$P_HBD/.boss/state.json"
 (
   flock -x 9
-  printf '{"project":"fixture-holder","pid":%s}\n' "$BASHPID" >"$STATE/locks/suite.lock"
+  printf '{"project":"fixture-holder","pid":%s}\n' "$(self_pid)" >"$STATE/locks/suite.lock"
   touch "$STUB/hb-lock-ready"
   while [ ! -f "$STUB/hb-lock-release" ]; do sleep 0.05; done
 ) 9<>"$STATE/locks/suite.lock" &
