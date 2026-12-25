@@ -28,11 +28,12 @@ the visible queue and the serial change loop without loading another skill.
 ### Requirement: Autonomous loop procedure
 
 The boss skill SHALL tell the agent to maintain the visible goal/queue/status,
-select one active change, run per-change exploration and apply in native Herdr
-worker tabs, enforce tests and optional review, archive, and continue until the
-operator stops. It SHALL NOT reference missions, parallel slots or worktrees. It
-SHALL name the project `[limits]` budgets and explain that an explicit resume
-continues a budget pause with a fresh window.
+select the next changes within the allowed number, run exploration and apply in
+native Herdr worker tabs, enforce tests and optional review, archive, and
+continue until the operator stops. It SHALL explain when changes run in
+parallel in worktrees and how to change the machine limits. It SHALL name the
+`[limits]` budgets and explain that an explicit resume continues a budget pause
+with a fresh window.
 
 #### Scenario: Skill continues autonomously
 
@@ -87,42 +88,45 @@ touch a resource while an operation is reading or writing it.
 
 ### Requirement: Operator request handling in the boss skill
 
-The boss skill SHALL instruct the agent to present a pending operator request
-with its stop kind, reason, tailored choices and exact `boss answer`/`boss
-resume` commands whenever `boss run`, `boss status` or `boss request` reports
-one, and to wait for the operator's own decision. The skill SHALL NOT choose or
-answer a request on the operator's behalf, SHALL NOT edit `[limits]` in
-`boss.toml` to unblock an occurrence, and SHALL explain that `continue-extra`
-applies only to the current window.
+The boss skill SHALL make the running session the boss of the project. It SHALL
+instruct the session to handle every inbox message, decide what it is allowed
+to decide and record it with a reason, and present product and irreversible
+questions to the operator in plain language with reason, choices and
+recommendation. It SHALL NOT invent an operator decision.
 
 #### Scenario: Skill surfaces the pending request
 
-- **WHEN** `boss run` ends with `pending_operator_request` or `boss status` shows a pending request
-- **THEN** the skill reports the request id, stop kind, reason and every offered choice to the operator and asks which choice to record
+- **WHEN** a message contains a product or irreversible question that goal and specs do not answer
+- **THEN** the skill shows the operator the question, its background, every choice and the recommendation, and records the operator's choice with `boss answer`
 
 #### Scenario: Skill does not answer for the operator
 
-- **WHEN** no operator decision has been given
-- **THEN** the skill runs neither `boss answer` nor `boss resume` to continue the paused loop and does not edit `boss.toml`
+- **WHEN** a question is reserved for the operator and no operator decision has been given
+- **THEN** the skill records no answer with source `operator` or `chat-boss` and does not edit `boss.toml`
+
+#### Scenario: Skill decides a technical matter
+
+- **WHEN** a message concerns a technical matter and the project leaves these to the boss
+- **THEN** the skill decides, records the reason and tells the operator briefly what was decided
 
 #### Scenario: Skill reports per-occurrence continuation
 
-- **WHEN** the operator chooses a budget continuation
-- **THEN** the skill records that exact answer and resumes, and reports that any extra rounds apply only to this window and not to later changes or projects
+- **WHEN** a budget continuation is chosen by the operator or decided by the session
+- **THEN** the skill records that exact answer and reports that any extra rounds apply only to this window and not to later changes or projects
 
 ### Requirement: Supervised foreground operation in the boss skill
 
-The boss skill SHALL document `boss supervise --project <path>` as the
-long-lived foreground entry point started once in a persistent Herdr tab, the
-automatic continuation after an operator answer or quota wait, and the clean
-`boss stop` exit. It SHALL distinguish it from one-shot `boss run` and manual
-`boss dispatch`, and SHALL NOT tell the operator to repeatedly re-trigger the
-loop while a supervisor is healthy.
+The boss skill SHALL document `boss start` as the entry point that binds the
+running session and starts the long-lived `boss supervise --project <path>`
+loop in its own Herdr tab, the automatic continuation after an answer or quota
+wait, and the clean `boss stop` exit. It SHALL distinguish it from one-shot
+`boss run` and manual `boss dispatch`, and SHALL NOT tell the operator to
+repeatedly re-trigger the loop while a supervisor is healthy.
 
 #### Scenario: Skill explains autonomous startup once
 
-- **WHEN** the operator asks how to keep a project running without repeated triggers
-- **THEN** the skill directs them to start `boss supervise --project <path>` once in a persistent foreground tab and explains that child loops, operator answers, quota resets and new queued work continue automatically
+- **WHEN** the operator asks the session to start the boss
+- **THEN** the skill runs `boss start` once and explains that child loops, answers, quota resets and new queued work continue automatically and that messages arrive in this session
 
 #### Scenario: Skill explains answer continuation
 
@@ -170,3 +174,54 @@ The `boss` skill, `README.md` and the shipped OpenCode agent profiles SHALL pres
 
 - **WHEN** `config/opencode/agents/boss-plan.md` and `boss-apply.md` are read
 - **THEN** the plan profile names `/openspec-explore` and `/openspec-propose`, the apply profile names `/openspec-apply-change`, and neither points at `/opsx-*` commands
+
+### Requirement: Skill keeps the session steerable
+
+The boss skill SHALL let the operator talk to the session, ask for status, stop or redirect work and add own changes to the queue at any time while workers run. The session SHALL NOT block its chat by waiting in the foreground.
+
+#### Scenario: Operator talks during a run
+
+- **WHEN** the operator asks a question while a worker is running
+- **THEN** the session answers it and the worker continues undisturbed
+
+#### Scenario: Operator adds a change
+
+- **WHEN** the operator describes or names an own change during a run
+- **THEN** the session puts it into the queue ahead of derived changes
+
+### Requirement: Skill derives changes from the goal
+
+The boss skill SHALL tell the session how to derive changes: read goal, specs, archive and queue, name what is missing, cut it into small independent changes in a sensible order, and queue them with a scope. It SHALL NOT invent aims that the goal does not contain.
+
+#### Scenario: Deriving changes
+
+- **WHEN** the runtime asks for further changes
+- **THEN** the session queues them and tells the operator briefly which ones and why
+
+#### Scenario: Idea outside the goal
+
+- **WHEN** the session finds a useful improvement that the goal does not cover
+- **THEN** it suggests this to the operator and does not queue it
+
+### Requirement: Skill handles planning questions
+
+The boss skill SHALL tell the session to answer planning questions from goal, specs and earlier decisions where these are clear, and to pass the remaining product questions to the operator together in one round.
+
+#### Scenario: Mixed questions
+
+- **WHEN** an explore turn raises one question answered by a spec and two open product questions
+- **THEN** the session answers the first with its source and asks the operator the other two together
+
+### Requirement: Skill grades and escalates
+
+The boss skill SHALL give the session criteria for `simple` and `hard`, the rules for normal rounds, progress, raises and handover, and SHALL tell it to inform the operator briefly about each raise and its reason. It SHALL NOT recommend a new session while a higher effort is available in the current one.
+
+#### Scenario: Grading
+
+- **WHEN** a change was planned
+- **THEN** the session weighs size, risk, unclear parts and affected areas and records grade and reason
+
+#### Scenario: Stuck change
+
+- **WHEN** a change is judged as stuck in round 3
+- **THEN** the session explains that the same worker continues with more effort and why

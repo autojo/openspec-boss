@@ -11,10 +11,11 @@ review gates, archiving, and crash-recoverable stop/resume behavior.
 ### Requirement: Goal and visible queue
 
 The boss SHALL keep an optional short goal and a visible change queue for the
-project. Operator-supplied backlog items SHALL take priority over changes the
-boss derives from the goal. When the queue is empty and a goal exists, the boss
-SHALL derive the next small change, record it visibly, and continue without an
-approval gate until the operator stops it.
+project. Operator-supplied items SHALL take priority over changes derived from
+the goal, and each entry SHALL show its origin and MAY carry a short scope.
+When the queue runs low and a goal exists, the boss SHALL derive further small
+changes, record them visibly, and continue without an approval gate until the
+operator stops it.
 
 #### Scenario: Backlog has priority
 
@@ -23,8 +24,8 @@ approval gate until the operator stops it.
 
 #### Scenario: Goal derives the next change
 
-- **WHEN** the queue is empty but a goal is present
-- **THEN** the boss records a small derived change visibly in the queue and starts it
+- **WHEN** the queue is empty or running low and a goal is present
+- **THEN** the boss records small derived changes with name, scope and origin visibly in the queue and starts the next one
 
 #### Scenario: No approval gate
 
@@ -33,32 +34,39 @@ approval gate until the operator stops it.
 
 ### Requirement: One active change at a time
 
-The boss SHALL work on exactly one active change at a time in the project
-checkout on a `boss/<change>` branch. The lifecycle SHALL run per-change
-exploration, apply, tests, optional review and archival before the next change
-starts. Parallel applies and worktrees SHALL NOT be used.
+The boss SHALL work on at most the allowed number of active changes per
+project, each on its own `boss/<change>` branch. The default SHALL be one
+active change, built in the project checkout, with only the planning of the
+next change running ahead. With a higher limit, changes SHALL be built in
+separate worktrees as defined in `boss-parallel-work`.
 
 #### Scenario: Serial lifecycle
 
-- **WHEN** one change is active
-- **THEN** no second change is dispatched or applied until the active change is archived or stopped
+- **WHEN** the limit is one and one change is active
+- **THEN** no second change is applied until the active change is archived, parked or stopped, while the next one may already be planned
 
 #### Scenario: Project checkout on a change branch
 
-- **WHEN** an apply starts
+- **WHEN** an apply starts while the limit is one
 - **THEN** it runs in the project checkout on a `boss/<change>` branch, without creating a worktree
+
+#### Scenario: Several active changes
+
+- **WHEN** the limit is two and two unrelated changes are ready
+- **THEN** both are applied at the same time in their own worktrees
 
 ### Requirement: Per-change exploration
 
-Before applying a change, the boss SHALL explore the change in the current
-project context and create or update its proposal, specs, design and tasks.
-It SHALL NOT require or create a global `vision.md`, milestone plan or mission
-document.
+Before applying a change, the boss SHALL explore it in the current project
+context, settle its open questions and then create or update its proposal,
+specs, design and tasks in a separate propose turn. A change that is already
+complete and valid SHALL be used as it is. The boss SHALL NOT require or create
+a global `vision.md`, milestone plan or mission document.
 
 #### Scenario: Fresh exploration per change
 
-- **WHEN** the boss starts a change from the queue or goal
-- **THEN** it runs an exploration for that change and writes its OpenSpec artifacts before apply starts
+- **WHEN** the boss starts a change from the queue or goal whose artifacts are not complete
+- **THEN** it runs an exploration for that change, settles the questions and writes its OpenSpec artifacts before apply starts
 
 #### Scenario: No vision master plan
 
@@ -109,8 +117,9 @@ log or failure summary instead of archiving.
 When the project configuration defines a review runner, the boss SHALL run an
 independent review of the committed change after green tests and before
 archive. Review findings SHALL go back to the applying worker and the review
-SHALL repeat until clean or the configured review limit is reached. When no
-review runner is configured, green tests SHALL be sufficient to archive.
+SHALL repeat until it is clean, only cosmetic findings remain after the normal
+rounds, or the configured review limit is reached. When no review runner is
+configured, green tests SHALL be sufficient to archive.
 
 #### Scenario: Configured review finds an issue
 
@@ -121,6 +130,11 @@ review runner is configured, green tests SHALL be sufficient to archive.
 
 - **WHEN** the project has no configured review runner and tests are green
 - **THEN** the boss proceeds to archive without an independent review
+
+#### Scenario: Only cosmetic findings remain
+
+- **WHEN** a review after the normal rounds reports only cosmetic findings
+- **THEN** the boss notes them in the summary and proceeds to archive
 
 ### Requirement: Archive and continuity
 
@@ -141,11 +155,11 @@ concrete next change can be derived.
 
 ### Requirement: Stop and crash recovery
 
-The boss SHALL persist the active change, phase, branch, worker and last result
-in a small project-local state directory so a restart resumes the active change
-instead of creating a duplicate change. The operator SHALL be able to stop the
-loop at any time, and a stopped or restarted boss SHALL remain inspectable
-through queue, status and journal.
+The boss SHALL persist phase, branch, worktree, worker and last result of every
+active change in a small project-local state directory so a restart resumes the
+active changes instead of creating duplicates. The operator SHALL be able to
+stop the loop or a single change at any time, and a stopped or restarted boss
+SHALL remain inspectable through queue, status and journal.
 
 #### Scenario: Resume after crash
 
@@ -156,6 +170,16 @@ through queue, status and journal.
 
 - **WHEN** the operator sends the stop instruction
 - **THEN** the boss stops starting new work and records the paused state and active change
+
+#### Scenario: Restart with several changes
+
+- **WHEN** the boss restarts while two changes are active
+- **THEN** both resume at their recorded phase in their own worktree
+
+#### Scenario: Stop a single change
+
+- **WHEN** the operator stops one of two active changes
+- **THEN** that change is held with its work kept and the other continues
 
 ### Requirement: Quota-aware waiting and automatic resume
 
@@ -261,9 +285,11 @@ or point `.worker` at one role while storing another role's model or session.
 ### Requirement: Resumable test-fix budget
 
 The test-fix budget SHALL count consecutive failed test-fix attempts within the
-current budget window. It SHALL reset after a green test gate, a commit or a new
-change. When the limit is reached the boss SHALL pause with `tests_failed`
-before sending another fix prompt, preserving the failure and the workspace.
+current budget window. It SHALL reset after a green test gate, a commit, a new
+change or an escalation step. When the limit is reached and the ladder has a
+further step, the boss SHALL take that step. Otherwise it SHALL pause with
+`tests_failed` before sending another fix prompt, preserving the failure and
+the workspace.
 
 #### Scenario: Green gate resets the counter
 
@@ -273,8 +299,13 @@ before sending another fix prompt, preserving the failure and the workspace.
 
 #### Scenario: Limit pauses before another fix
 
-- **WHEN** consecutive failed test-fix attempts reach the effective limit
+- **WHEN** consecutive failed test-fix attempts reach the effective limit and no further escalation step is available
 - **THEN** the boss pauses with `tests_failed` without sending another fix prompt
+
+#### Scenario: Limit leads to an escalation step
+
+- **WHEN** consecutive failed test-fix attempts reach the effective limit and the ladder has a further step
+- **THEN** the boss raises the effort or hands over as defined for a stuck change and starts a fresh window
 
 #### Scenario: Resume continues a test-fix pause
 
@@ -329,7 +360,7 @@ tell an intended hard stop from a runtime failure.
 
 ### Requirement: Operator request on actionable pauses
 
-When the loop pauses on an operator-actionable stop, the runtime SHALL persist one pending request in project state and show it in the journal, `boss status`, `boss request` and `boss run` output. The request SHALL carry id, stop kind, active change, phase, reason, stop-specific context and choices. Quota waits, operator stops, `no_next_change` and normal autonomous work SHALL NOT create a request.
+When the loop pauses on an operator-actionable stop, the runtime SHALL persist one pending request per change in project state and show it in the journal, `boss status`, `boss request` and `boss run` output. The request SHALL carry id, stop kind, active change, phase, reason, stop-specific context and choices. Quota waits, operator stops, `no_next_change` and normal autonomous work SHALL NOT create a request.
 
 #### Scenario: Budget pause creates a request
 
@@ -338,7 +369,7 @@ When the loop pauses on an operator-actionable stop, the runtime SHALL persist o
 
 #### Scenario: Non-budget actionable stop creates a request
 
-- **WHEN** the loop pauses with `dirty_workspace`, `model_mismatch`, `prompt_failed`, `worker_settle_unavailable`, `worker_settle_timeout`, `archive_failed`, `artifacts_missing`, `review_unverifiable` or `snapshot_error`
+- **WHEN** the loop pauses with `dirty_workspace`, `model_mismatch`, `prompt_failed`, `worker_settle_unavailable`, `standstill`, `dialog_open`, `crashed`, `archive_failed`, `artifacts_missing`, `review_unverifiable` or `snapshot_error`
 - **THEN** state records a pending operator request with the stop context and tailored choices
 
 #### Scenario: Non-actionable states create no request
@@ -350,6 +381,11 @@ When the loop pauses on an operator-actionable stop, the runtime SHALL persist o
 
 - **WHEN** an actionable stop is already pending and status or request views are read
 - **THEN** the same request id and choices remain and no second request is created
+
+#### Scenario: Requests of two changes
+
+- **WHEN** two active changes each pause on an actionable stop
+- **THEN** each has its own request with its own id, and answering one does not affect the other
 
 ### Requirement: Tailored operator request choices
 
@@ -374,40 +410,6 @@ A budget-pause request SHALL offer `continue` (fresh window at configured limits
 
 - **WHEN** the operator views a `model_mismatch`, `prompt_failed` or worker-settle request
 - **THEN** the choices are `retry` after fixing the cause and `inspect`, and the request includes the stop reason and phase
-
-### Requirement: Operator request answer interface
-
-The runtime SHALL provide `boss request` and `boss answer <request-id> <choice> [--extra-rounds <n>]` to validate and record the operator's decision without starting a run or modifying `boss.toml`. Invalid or conflicting answers SHALL fail with named errors and leave state unchanged; repeats SHALL succeed idempotently. Only an enabled boss-agent policy may answer autonomously, within its evidence and cap rules.
-
-#### Scenario: Answer is recorded
-
-- **WHEN** the operator runs `boss answer <id> continue` for a pending budget request
-- **THEN** state records the answer with its source and does not publish another change or start work until `boss resume`
-
-#### Scenario: Extra rounds are validated
-
-- **WHEN** the operator runs `boss answer <id> continue-extra` without `--extra-rounds` or with `0`, a negative value or a non-integer
-- **THEN** the command fails with `invalid_extra_rounds` and leaves the pending request unchanged
-
-#### Scenario: Answer is idempotent
-
-- **WHEN** the operator repeats the same answer for the same pending request
-- **THEN** the command succeeds without changing the recorded decision, while a different answer fails with `request_already_answered`
-
-#### Scenario: Stale request id is rejected
-
-- **WHEN** the operator answers with an id other than the current pending request id or when no request is pending
-- **THEN** the command fails with `request_not_found` or `no_pending_request` and leaves state unchanged
-
-#### Scenario: Choice is validated for the stop
-
-- **WHEN** the operator answers a non-budget request with `continue`, a budget request with an unsupported token, or supplies `--extra-rounds` with a choice that does not take it
-- **THEN** the command fails with `invalid_request_choice` and leaves the pending request unchanged
-
-#### Scenario: Bounded boss-agent decision is recorded
-
-- **WHEN** an enabled boss-agent policy records a permitted autonomous decision with evidence for a pending request
-- **THEN** the answer records source `boss-agent`, the policy reason and evidence without changing `boss.toml`, and the operator-facing chat skill still waits for the operator
 
 ### Requirement: Per-occurrence budget continuation
 
@@ -435,11 +437,11 @@ A budget answer SHALL affect only that occurrence and SHALL NOT modify `boss.tom
 
 ### Requirement: Pending request resume, stop and restart semantics
 
-A pending request SHALL persist across restart. Plain `boss run` with an unresolved request SHALL do no work and return paused with outcome `pending_operator_request` and the request. Explicit `boss resume` SHALL consume the decision or record the stop's default (`continue` for budget, `retry` otherwise). `boss stop` SHALL cancel a pending request without starting work. Request ids SHALL be idempotent across restart.
+A pending request SHALL persist across restart. Plain `boss run` SHALL do no work for a change with an unresolved request and, when no other change can continue, return paused with outcome `pending_operator_request` and the open requests. Explicit `boss resume` SHALL consume the decision or record the stop's default (`continue` for budget, `retry` otherwise). `boss stop` SHALL cancel a pending request without starting work. Request ids SHALL be idempotent across restart.
 
 #### Scenario: Plain run surfaces the pending request
 
-- **WHEN** `boss run` starts while an unanswered or answered-but-unconsumed request is pending
+- **WHEN** `boss run` starts while an unanswered or answered-but-unconsumed request is pending and no other change can continue
 - **THEN** it changes no work state, runs no gate or worker and returns paused with outcome `pending_operator_request` and the pending request
 
 #### Scenario: Resume consumes an answered budget decision
@@ -470,15 +472,21 @@ A pending request SHALL persist across restart. Plain `boss run` with an unresol
 ### Requirement: Worker reuse follows current runner configuration
 
 When reusing an existing worker tab, the runtime SHALL compare the stored
-worker runner configuration with the project's current runner definition. It
-SHALL reuse the tab only when kind, model, effort, variant, agent, profile,
-args, env and role-relevant native settings are unchanged; otherwise it SHALL
-close the stale tab and start a fresh worker tab for the current runner.
+worker runner configuration with the runner currently in effect for the change.
+It SHALL reuse the tab only when kind, model, effort, variant, agent, profile,
+args, env and role-relevant native settings are unchanged. When only the effort
+differs, it SHALL continue the same session with the new effort. Otherwise it
+SHALL close the stale tab and start a fresh worker tab for the current runner.
 
 #### Scenario: Changed runner configuration restarts the tab
 
-- **WHEN** `boss.toml` changes the model, effort, args, env or another native runner setting for a live worker's role
+- **WHEN** `boss.toml` changes the model, args, env or another native runner setting except the effort for a live worker's role
 - **THEN** the next worker turn closes the stale tab and starts a new tab with the current runner configuration before prompting
+
+#### Scenario: Changed effort keeps the session
+
+- **WHEN** only the effort in effect differs from that of the live worker
+- **THEN** the same session continues with the new effort, even if the harness process has to be restarted for it
 
 #### Scenario: Unchanged runner reuses the tab
 
@@ -561,8 +569,8 @@ For `kind = "claude"`, runtime apply templates, explore prompts and plan prompts
 
 #### Scenario: Claude explore and propose prompt
 
-- **WHEN** the runtime composes an explore or plan prompt for a Claude runner
-- **THEN** it names `/openspec-explore` for exploration and `/openspec-propose` for creating artifacts
+- **WHEN** the runtime composes the planning prompts for a Claude runner
+- **THEN** the explore prompt begins with `/openspec-explore` and the propose prompt begins with `/openspec-propose`
 
 #### Scenario: Wrong Claude spelling rejected
 
@@ -601,7 +609,7 @@ Queue entries SHALL support optional per-change `plan`, `apply` and `review` run
 
 ### Requirement: Runner override precedence and snapshot
 
-Effective role resolution SHALL use precedence explicit CLI `--runner` > active change queue override > project `[roles]` default. When a change starts, the runtime SHALL snapshot its overrides into project state and use that snapshot for later phases and resumes even if the queue entry changes.
+Effective role resolution SHALL use precedence explicit CLI `--runner` > active change queue override > level of the change > project `[roles]` default. When a change starts, the runtime SHALL snapshot its overrides and its ladder into project state and use that snapshot for later phases and resumes even if the queue entry or configuration changes. Only a recorded escalation step SHALL change the effective runner or effort of a running change.
 
 #### Scenario: Queue override beats project default
 
@@ -617,6 +625,11 @@ Effective role resolution SHALL use precedence explicit CLI `--runner` > active 
 
 - **WHEN** the queue entry is edited or removed after the change has started
 - **THEN** subsequent phases and resumes use the runner overrides snapshotted in state at change start
+
+#### Scenario: Fixed runner is not escalated to another runner
+
+- **WHEN** a queue entry or the CLI names a runner explicitly for apply
+- **THEN** the ladder of that change contains only the steps that use this runner, and at its end the chat session is asked
 
 ### Requirement: Runner override validation and visibility
 
@@ -634,7 +647,7 @@ The runtime SHALL validate every role override runner name against `[runners]` b
 
 ### Requirement: Bounded artifact guard before artifacts_missing
 
-After a plan worker settles, if required artifacts are not yet present, the runtime SHALL check worker activity and allow a bounded stabilization window while activity or artifact writes continue. It SHALL pause with `artifacts_missing` only after the worker is genuinely quiet and artifacts remain incomplete or missing, and the guard SHALL be bounded so a stuck worker still reaches the existing settle timeout.
+After a plan worker settles, if required artifacts are not yet present, the runtime SHALL check worker activity and allow a bounded stabilization window while activity or artifact writes continue. It SHALL pause with `artifacts_missing` only after the worker is genuinely quiet and artifacts remain incomplete or missing, and a worker that stops making progress SHALL end the guard with the outcome `standstill`.
 
 #### Scenario: Late artifacts avoid premature pause
 
@@ -649,12 +662,12 @@ After a plan worker settles, if required artifacts are not yet present, the runt
 #### Scenario: Active worker extends the guard only within bounds
 
 - **WHEN** the plan worker remains active or keeps writing during the stabilization window
-- **THEN** the runtime waits while the bounded deadline allows and never creates an artifact-missing request while the worker is still active
+- **THEN** the runtime keeps waiting as long as progress is visible and never creates an artifact-missing request while the worker is still active
 
 #### Scenario: Stuck worker reaches timeout
 
-- **WHEN** the worker does not become quiet before the guard deadline
-- **THEN** the runtime ends with the existing settle-timeout outcome, preserving the worker evidence and active change
+- **WHEN** the worker neither ends its turn nor makes progress for the configured standstill time
+- **THEN** the outcome is `standstill`, and the worker, its evidence and the active change are preserved
 
 ### Requirement: OpenCode settlement reads complete message history
 
@@ -682,7 +695,7 @@ When the delivered prompt cannot be proven from message history, the runtime SHA
 #### Scenario: Succeeded idle session settles despite missing tag
 
 - **WHEN** a bound OpenCode session has `outcome: succeeded`, `active: false`, zero running jobs and an idle timestamp at or after the prompt start, but the delivery tag is unavailable
-- **THEN** the runtime settles the turn with recorded fallback evidence instead of waiting for the two-hour timeout
+- **THEN** the runtime settles the turn with recorded fallback evidence instead of waiting until a standstill is reported
 
 #### Scenario: Active or job-owning session does not settle
 
@@ -697,11 +710,11 @@ When the delivered prompt cannot be proven from message history, the runtime SHA
 #### Scenario: Unreadable session evidence stays fail-closed
 
 - **WHEN** session detail, active state or job evidence is unreadable
-- **THEN** the runtime keeps the existing unavailable-evidence failure path rather than fabricating settlement
+- **THEN** the runtime retries the read and, if it keeps failing for the configured time, stops with the unreadable source named rather than fabricating settlement
 
 ### Requirement: Live OpenCode settle diagnostics
 
-While waiting for an OpenCode worker to settle, the runtime SHALL publish a live `settle_diagnostic` in project state and expose it through status and journal with delivered flag, message count/pages, active state, running jobs, session idle/outcome and elapsed wait where available. The diagnostic SHALL be cleared after normal settlement and SHALL explain a long wait before the two-hour timeout.
+While waiting for an OpenCode worker to settle, the runtime SHALL publish a live `settle_diagnostic` in project state and expose it through status with delivered flag, message count/pages, active state, running jobs, session idle/outcome and elapsed wait where available. The diagnostic SHALL be cleared after normal settlement and SHALL explain a long wait before a standstill is reported.
 
 #### Scenario: Long wait shows live evidence
 
@@ -711,7 +724,7 @@ While waiting for an OpenCode worker to settle, the runtime SHALL publish a live
 #### Scenario: Diagnostic is visible before timeout
 
 - **WHEN** the settle wait is still in progress
-- **THEN** the diagnostic is updated boundedly and appears in text/JSON status and journal without waiting for the timeout or pause request
+- **THEN** the diagnostic is updated boundedly and appears in text/JSON status without waiting for a standstill or pause request, and adds no journal line per update
 
 #### Scenario: Successful settlement clears the wait diagnostic
 
@@ -823,53 +836,6 @@ full suite.
 - **WHEN** the reviewed SHA has no matching verified passing gate evidence
 - **THEN** the review prompt tells the reviewer to report that as a finding rather than rerun the full suite
 
-### Requirement: Autonomous retry and artifact evidence
-
-When `roles.boss` is configured and agent policy is enabled, the boss agent MAY record `retry` for an `artifacts_missing` request only with evidence of late artifacts or an active worker, and one bounded `retry` for a quiet transient prompt or settle failure. It SHALL NOT bypass the hard test gate, model verification or stop semantics.
-
-#### Scenario: Late artifacts trigger autonomous retry
-
-- **WHEN** an `artifacts_missing` request exists and the event evidence shows the plan worker wrote artifacts after the pause or artifacts are now complete
-- **THEN** the boss agent records `retry` with source `boss-agent` and the evidence, and the resumed loop proceeds without waiting for the operator
-
-#### Scenario: Unclear artifact failure escalates
-
-- **WHEN** an `artifacts_missing` request has no evidence of late writes or active work
-- **THEN** the boss agent records no automatic answer and the existing operator request remains pending
-
-#### Scenario: Repeated failure stops automating
-
-- **WHEN** an error kind has reached the configured autonomous retry cap for the active change
-- **THEN** the boss agent answers no further occurrence and leaves a normal operator request with the prior decisions in the journal
-
-### Requirement: Autonomous budget continuation
-
-The boss agent MAY answer a `tests_failed` or `review_findings` request with `continue` to reset to the configured base window limits without consuming extra rounds, or with `continue-extra` within the configured autonomous extra-round allowance for the current budget window. `continue-extra` SHALL escalate to the operator unchanged once the allowance is exhausted.
-
-#### Scenario: Budget cap bounds autonomous continuation
-
-- **WHEN** a `tests_failed` or `review_findings` request can be continued and the configured autonomous extra-round cap allows it
-- **THEN** the boss agent may record `continue` without consuming the allowance or `continue-extra` within that cap, and once the extra-round cap is reached `continue-extra` escalates to the operator
-
-#### Scenario: Only the configured window is extended
-
-- **WHEN** the boss agent records `continue-extra` within the allowance
-- **THEN** only that occurrence and window receive the extra rounds and later windows start from configured limits
-
-### Requirement: Boss-agent decision audit and fallback
-
-Every autonomous boss-agent decision SHALL be journaled with the event or request id, chosen action, reason, evidence summary and remaining cap. If no boss runner is configured, the agent is unavailable, or policy is disabled, the runtime SHALL preserve the existing pending operator request without answering it.
-
-#### Scenario: Decision is auditable
-
-- **WHEN** the boss agent records an autonomous retry or budget continuation
-- **THEN** the journal and state show source `boss-agent`, the request id, the evidence summary and the remaining retry or extra-round allowance
-
-#### Scenario: Agent unavailable keeps request pending
-
-- **WHEN** a decision-worthy pause occurs and `roles.boss` is unset or its agent turn fails
-- **THEN** the pending operator request remains unanswered, the failure is journaled and the supervisor does not loop on agent retries
-
 ### Requirement: OpenCode OpenSpec skill spellings
 
 For `kind = "opencode"`, runtime apply templates, explore prompts and plan prompts SHALL use the installed OpenSpec 2.4+ skill spellings `/openspec-explore`, `/openspec-propose` and `/openspec-apply-change {change}`. Default apply templates for OpenCode SHALL resolve to `/openspec-apply-change {change}`.
@@ -881,17 +847,17 @@ For `kind = "opencode"`, runtime apply templates, explore prompts and plan promp
 
 #### Scenario: OpenCode explore and propose prompt
 
-- **WHEN** the runtime composes an explore or plan prompt for an OpenCode runner
-- **THEN** it names `/openspec-explore` for exploration and `/openspec-propose` for creating artifacts
+- **WHEN** the runtime composes the planning prompts for an OpenCode runner
+- **THEN** the explore prompt begins with `/openspec-explore` and the propose prompt begins with `/openspec-propose`
 
 #### Scenario: OpenCode generated plan prompt
 
 - **WHEN** a plan worker starts for an OpenCode runner
-- **THEN** its prompt begins with `/openspec-explore <scope>` and names `/openspec-propose <scope>` for creating artifacts
+- **THEN** its first prompt begins with `/openspec-explore <scope>`, and `/openspec-propose <scope>` begins a later prompt in the same session
 
 ### Requirement: OpenCode legacy plan prompt rejection
 
-OpenCode plan prompts SHALL reject legacy `/opsx-*` and `/opsx:*` spellings in the first token or body with `plan_prompt_engine`, naming `/openspec-explore` as the expected spelling, and SHALL start no worker. Beginning with `/openspec-propose` SHALL fail with `plan_prompt_propose` and start no worker.
+OpenCode plan prompts SHALL reject legacy `/opsx-*` and `/opsx:*` spellings in the first token or body with `plan_prompt_engine`, naming `/openspec-explore` as the expected spelling, and SHALL start no worker. Starting a plan worker with `/openspec-propose` as its first prompt SHALL fail with `plan_prompt_propose` and start no worker; the propose turn after a settled explore turn SHALL be accepted.
 
 #### Scenario: Legacy OpenCode token rejected
 
@@ -905,7 +871,7 @@ OpenCode plan prompts SHALL reject legacy `/opsx-*` and `/opsx:*` spellings in t
 
 #### Scenario: OpenCode propose-first prompt rejected
 
-- **WHEN** an OpenCode plan prompt begins with `/openspec-propose`
+- **WHEN** the first prompt of an OpenCode plan worker begins with `/openspec-propose`
 - **THEN** plan start fails with `plan_prompt_propose` and starts no worker
 
 ### Requirement: Portable test count detection
@@ -926,3 +892,65 @@ The test gate SHALL extract executed test counts with portable POSIX and BSD-sed
 
 - **WHEN** a suite log reports an existing format such as `1..4`, `5 passed`, `Tests: 6 passed` or `7 ok`
 - **THEN** the gate extracts that positive count as before
+
+### Requirement: Stops name their real cause
+
+Every stop SHALL report the underlying cause and its evidence in the request, message, status and journal, with a remedy when one is known. A generic description of the failed step SHALL NOT replace the cause.
+
+#### Scenario: Worker shows a permission dialog
+
+- **WHEN** a prompt fails because Claude shows its bypass-permissions dialog
+- **THEN** the stop names that dialog and the setting that avoids it instead of only reporting a failed prompt
+
+#### Scenario: Cause is unknown
+
+- **WHEN** no cause can be determined
+- **THEN** the stop says so and contains the last visible worker output and the error returned by the harness
+
+### Requirement: Request and answer interface
+
+The runtime SHALL provide `boss request` and `boss answer <request-id> <choice> [--extra-rounds <n>]` to validate and record a decision without starting a run or modifying `boss.toml`. Invalid or conflicting answers SHALL fail with named errors and leave state unchanged; repeats SHALL succeed idempotently. Open questions of parked changes SHALL be answerable by their own id.
+
+#### Scenario: Answer is recorded
+
+- **WHEN** the operator runs `boss answer <id> continue` for a pending budget request
+- **THEN** state records the answer with its source and does not publish another change or start work until `boss resume`
+
+#### Scenario: Extra rounds are validated
+
+- **WHEN** the operator runs `boss answer <id> continue-extra` without `--extra-rounds` or with `0`, a negative value or a non-integer
+- **THEN** the command fails with `invalid_extra_rounds` and leaves the pending request unchanged
+
+#### Scenario: Answer is idempotent
+
+- **WHEN** the operator repeats the same answer for the same pending request
+- **THEN** the command succeeds without changing the recorded decision, while a different answer fails with `request_already_answered`
+
+#### Scenario: Stale request id is rejected
+
+- **WHEN** an answer names an id that is neither the current pending request nor an open question of a parked change, or nothing is open
+- **THEN** the command fails with `request_not_found` or `no_pending_request` and leaves state unchanged
+
+#### Scenario: Parked question is answered by id
+
+- **WHEN** an answer names the id of an open question of a parked change
+- **THEN** it is recorded for that change and the currently active change is not affected
+
+#### Scenario: Choice is validated for the stop
+
+- **WHEN** the operator answers a non-budget request with `continue`, a budget request with an unsupported token, or supplies `--extra-rounds` with a choice that does not take it
+- **THEN** the command fails with `invalid_request_choice` and leaves the pending request unchanged
+
+### Requirement: Answer source
+
+Every recorded answer SHALL carry its source: `operator`, `chat-boss`, `deadline`, or `resume` for the default taken by an explicit `boss resume`. An answer with source `chat-boss` SHALL require a reason.
+
+#### Scenario: Chat session decision is recorded
+
+- **WHEN** the bound chat session answers a request it is allowed to decide
+- **THEN** the answer records source `chat-boss` and the reason without changing `boss.toml`
+
+#### Scenario: Reason is missing
+
+- **WHEN** an answer with source `chat-boss` has no reason
+- **THEN** the command fails with `reason_required` and leaves the request unchanged

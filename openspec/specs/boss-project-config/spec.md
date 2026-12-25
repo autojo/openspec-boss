@@ -11,9 +11,10 @@ projects, and validation of missing or tracked configuration.
 ### Requirement: Project-local configuration only
 
 Each project SHALL use its own gitignored `boss.toml` at the project root as
-its only boss configuration. The runtime SHALL NOT read or write a global
+its only project configuration. The runtime SHALL NOT read or write a global
 `~/.config/openspec-boss/boss.toml`, a global project registry, or shared
-runner definitions from another project.
+runner definitions from another project. The separate machine file SHALL
+contain only machine limits.
 
 #### Scenario: Resolve from project root
 
@@ -30,12 +31,18 @@ runner definitions from another project.
 - **WHEN** one project's operator edits its `boss.toml`
 - **THEN** boss commands in another project see no change to their runners, roles or models
 
+#### Scenario: Machine file with runners
+
+- **WHEN** the machine file contains runners, roles or any key other than the machine limits
+- **THEN** it is rejected with a named machine-config error and the default limits apply
+
 ### Requirement: Slim project configuration schema
 
 The project `boss.toml` SHALL contain only the project's roles, runners, minimal
 model/provider/cost metadata, test command, optional review configuration,
-optional `[quota]` thresholds/poll settings and optional `[limits]` round
-budgets. Global defaults, project registries, nested profile/agent tables and
+optional `[quota]` thresholds/poll settings, optional `[limits]` round
+budgets and the further optional tables that a requirement of this
+specification defines. Global defaults, project registries, nested profile/agent tables and
 mission configuration SHALL NOT be required or accepted as the old global
 layout.
 
@@ -123,15 +130,17 @@ configuration error.
 ### Requirement: Limits configuration validation
 
 The project config validator SHALL accept an optional `[limits]` table with
-`max_apply_fix_rounds` and `max_review_rounds`, each a positive integer.
-Omitted values SHALL default to 3 test-fix attempts and 5 review rounds, and
+`max_apply_fix_rounds`, `max_review_rounds`, `escalate_after_rounds` and
+`rounds_per_step`, each a positive integer, and `context_handover_percent`
+from 1 to 100. Omitted values SHALL default to 3 test-fix attempts, 10 review
+rounds, 3 normal rounds, 2 rounds per step and 85 percent, and
 the existing `BOSS_MAX_APPLY_FIX_ROUNDS` and `BOSS_MAX_REVIEW_ROUNDS`
 environment overrides SHALL win over project configuration.
 
 #### Scenario: Defaults when omitted
 
 - **WHEN** the project has no `[limits]` table
-- **THEN** the loop uses 3 test-fix attempts and 5 review rounds per window
+- **THEN** the loop uses 3 test-fix attempts and 10 review rounds per window and judges progress from round 3 on
 
 #### Scenario: Project limits are used
 
@@ -170,34 +179,6 @@ environment overrides SHALL win over project configuration.
 - **WHEN** `boss init` generates a project configuration with a Claude runner
 - **THEN** the generated runner uses `apply = "/openspec-apply-change {change}"`
 
-### Requirement: Agent policy configuration
-
-The project `boss.toml` SHALL accept an optional `[agent]` table with `enabled`, `max_auto_retries` (default 2), `max_auto_extra_rounds` (default 2), `heartbeat_s` (default 600) and optional `notify_command`. Agent policy SHALL be enabled by default only when `roles.boss` is configured; explicit `enabled = false` disables autonomous decisions.
-
-#### Scenario: Defaults when agent table omitted
-
-- **WHEN** a project configures `roles.boss` and omits `[agent]`
-- **THEN** autonomous policy is enabled with two retries, two extra rounds per budget occurrence, a 600-second heartbeat interval, and no notifier runs
-
-#### Scenario: Heartbeat interval is configurable
-
-- **WHEN** the project sets `[agent] heartbeat_s = 300`
-- **THEN** active-turn heartbeat events use a 300-second slot interval
-
-#### Scenario: Disable autonomous decisions
-
-- **WHEN** the project sets `[agent] enabled = false`
-- **THEN** no boss-agent decision is recorded and decision events keep the existing operator-request flow
-
-### Requirement: Agent configuration validation
-
-Invalid types, unknown keys or invalid limits in `[agent]` SHALL fail with a named agent-config error without changing project state.
-
-#### Scenario: Invalid agent settings rejected
-
-- **WHEN** `[agent]` has a negative retry cap, non-integer limit, unknown key or non-boolean `enabled`
-- **THEN** configuration validation fails with a named agent-config error without changing project state
-
 ### Requirement: OpenCode apply command doctor warning
 
 `boss doctor` SHALL warn read-only when an OpenCode runner's `apply` template uses a legacy `/opsx-*` or `/opsx:*` spelling or does not mention `openspec-apply-change`, naming the runner, the template and the expected `/openspec-apply-change {change}`. `boss init` SHALL emit `apply = "/openspec-apply-change {change}"` for OpenCode runners. The runtime SHALL NOT modify an existing project `boss.toml`.
@@ -221,3 +202,111 @@ Invalid types, unknown keys or invalid limits in `[agent]` SHALL fail with a nam
 
 - **WHEN** `boss init` generates a project configuration with an OpenCode runner
 - **THEN** the generated runner uses `apply = "/openspec-apply-change {change}"`
+
+### Requirement: Chat and question configuration
+
+`boss.toml` SHALL accept an optional `[questions]` table with `unanswered` (`park` or `deadline`, default `park`), `deadline_min` (default 60) and `technical_decisions` (`boss` or `operator`, default `boss`), and an optional `[chat]` table with `heartbeat_s` (default 600) and `notify_command`. Invalid values or unknown keys SHALL fail with a named error.
+
+#### Scenario: Defaults
+
+- **WHEN** both tables are omitted
+- **THEN** unanswered questions park the change, the chat session decides technical matters and no notifier runs
+
+#### Scenario: Deadline mode
+
+- **WHEN** a project sets `unanswered = "deadline"` and `deadline_min = 60`
+- **THEN** unanswered product questions follow their recommendation after 60 minutes in that project only
+
+#### Scenario: Invalid value
+
+- **WHEN** `unanswered` is neither `park` nor `deadline`, or `deadline_min` is not a positive integer
+- **THEN** validation fails with a named questions-config error and state is unchanged
+
+### Requirement: Retired boss-agent keys
+
+A project file that still contains `roles.boss` or `[agent]` SHALL keep loading. The runtime SHALL ignore these keys, and `boss doctor` SHALL warn and name the replacement in `[chat]` or `[questions]` without changing the file.
+
+#### Scenario: Old file
+
+- **WHEN** a project configures `roles.boss` and `[agent] enabled = true`
+- **THEN** the run starts without a boss agent and doctor names the retired keys and their replacements
+
+#### Scenario: Agent was disabled
+
+- **WHEN** a project contains `[agent] enabled = false`
+- **THEN** doctor points to `technical_decisions = "operator"` as the setting that keeps every decision with the operator
+
+### Requirement: Worker turn configuration
+
+`boss.toml` SHALL accept an optional `[workers]` table with `standstill_min` (default 20), `long_turn_notice_min` (default 120), `leftover_job_grace_min` (default 10) and `read_failure_min` (default 5), each a positive integer. Invalid values or unknown keys SHALL fail with a named error.
+
+#### Scenario: Defaults
+
+- **WHEN** the table is omitted
+- **THEN** the default values apply
+
+#### Scenario: Slow machine
+
+- **WHEN** a project sets `standstill_min = 40`
+- **THEN** a standstill is reported only after 40 minutes without progress
+
+#### Scenario: Invalid value
+
+- **WHEN** a value is zero, negative or not an integer
+- **THEN** validation fails with a named workers-config error
+
+### Requirement: Plan-ahead configuration
+
+The optional `[workers]` table SHALL accept `plan_ahead` as a boolean, default `true`. With `false`, the next change SHALL be planned only after the current one is finished. A non-boolean value SHALL fail with a named workers-config error.
+
+#### Scenario: Switched off
+
+- **WHEN** a project sets `plan_ahead = false`
+- **THEN** no plan worker runs beside another worker of that project
+
+### Requirement: Level configuration
+
+`boss.toml` SHALL accept an optional `[levels.simple]` and `[levels.hard]` table with `apply` as a list of steps in the form `runner` or `runner@effort`, and optional `plan` and `review` runners. An unknown runner, an effort the harness does not support, or an empty list SHALL fail with a named levels-config error.
+
+#### Scenario: Two levels
+
+- **WHEN** a project defines `apply = ["deepseek@high", "deepseek@max", "claude@high"]` for simple changes
+- **THEN** a stuck simple change first gets effort `max` in the same session and only then a handover to Claude
+
+#### Scenario: Only one level defined
+
+- **WHEN** a project defines only `[levels.hard]`
+- **THEN** simple changes use the runners from `[roles]`
+
+#### Scenario: Unknown runner
+
+- **WHEN** a step names a runner that is not configured
+- **THEN** validation fails and names the step
+
+### Requirement: Machine limits file
+
+Machine limits SHALL be read from `~/.config/openspec-boss/machine.toml` with `workers`, `changes_per_project` and `test_runs`, each a positive integer. `boss machine set` SHALL be the only command that writes this file, and `boss doctor` SHALL show the limits in effect and where they come from.
+
+#### Scenario: No file
+
+- **WHEN** the file does not exist
+- **THEN** the default limits apply and doctor says so
+
+#### Scenario: Invalid value
+
+- **WHEN** a limit is zero or not an integer
+- **THEN** the default limits apply, doctor and status name the error, and no run is stopped
+
+### Requirement: Parallel configuration of a project
+
+`boss.toml` SHALL accept an optional `[parallel]` table with `max_changes`, which can only lower the machine limit, `setup` as the command that prepares a worktree, and `worktree_dir`. Invalid values or unknown keys SHALL fail with a named parallel-config error.
+
+#### Scenario: Project stays serial
+
+- **WHEN** the machine allows two changes and the project sets `max_changes = 1`
+- **THEN** this project builds one change at a time in its checkout
+
+#### Scenario: Higher than the machine
+
+- **WHEN** a project sets a value above the machine limit
+- **THEN** the machine limit applies
