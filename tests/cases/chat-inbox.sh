@@ -158,6 +158,8 @@ check_eq "hold: no further step while closed" "$(jq -r .phase <<<"$hold_state")"
 check_eq "hold: apply ran once" "1" "$(grep -c '^apply$' "$HERDR_STUB_LOG")"
 chat_session claude; chat_boss attach --project "$H" >/dev/null
 wait_for_bg "hold: continues after attach" "test -f '$H/.boss/summaries/c1.json'" "$sup"
+# The summary comes first; a stop in between would rightly prevent the message.
+wait_for_bg "messages: empty queue is told" "grep -q queue_empty '$H/.boss/inbox.jsonl'" "$sup"
 run_boss stop --project "$H" >/dev/null 2>&1; wait_bounded "$sup" 30 >/dev/null
 check_eq "hold: apply was not repeated" "1" "$(grep -c '^apply$' "$HERDR_STUB_LOG")"
 msgs="$(run_boss inbox --all --project "$H" --json)"
