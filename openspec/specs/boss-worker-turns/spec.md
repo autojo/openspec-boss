@@ -153,7 +153,7 @@ A failed or empty read of worker, session or Herdr state SHALL be retried with g
 
 ### Requirement: Test gate follows the result of a turn
 
-After a finished apply or fix turn the test gate SHALL start without another worker turn. When a turn changed nothing since the last gate result, the gate SHALL NOT run again and the chat session SHALL be told that the turn had no effect.
+After a finished apply or fix turn the test gate SHALL start without another worker turn. After a fix turn without a code change the gate SHALL run once more for that state of the code; the next such turn SHALL NOT start it, and the chat session SHALL be told that the turn had no effect. A stored green result SHALL NOT replace a gate run before a commit.
 
 #### Scenario: All tasks completed
 
@@ -163,7 +163,22 @@ After a finished apply or fix turn the test gate SHALL start without another wor
 #### Scenario: Fix without a change
 
 - **WHEN** a fix turn ends without a code change after a red gate
+- **THEN** the gate runs once more
+
+#### Scenario: Second fix without a change
+
+- **WHEN** the gate was red again for the same code and the next fix turn changes no code either
 - **THEN** the red result stays valid, no new gate runs and the reason is reported
+
+#### Scenario: Fix turn with an answer
+
+- **WHEN** a fix turn that delivered the answer to a question changes no code
+- **THEN** the gate runs again, even if it was red before for the same code
+
+#### Scenario: Green gate before the answer
+
+- **WHEN** a question from a fix turn is answered after a manual gate run was green
+- **THEN** the gate runs before the commit, the question counts as delivered, and every later test phase of the change runs the gate
 
 ### Requirement: Journal records changes only
 

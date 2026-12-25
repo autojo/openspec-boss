@@ -4,7 +4,7 @@ description: Makes this chat session the boss of an autonomous OpenSpec run in t
 allowed-tools: Bash(openspec:*), Bash(boss:*)
 license: MIT
 metadata:
-  version: "3.0.4"
+  version: "3.0.5"
 ---
 
 # Boss – autonomous OpenSpec change loop
@@ -67,7 +67,7 @@ again after an attach.
 | `decision_needed` | The loop stopped with a request; read the cause and remedy, then decide or present it |
 | `standstill` | Work does not move on, for example because a commit hook rejected the parking commit; name the cause and fix or present it |
 | `long_turn` | A worker has run long and still progresses; nothing to decide, mention it if asked |
-| `no_effect` | A test-fix turn changed no code, so the gate did not run again; look at the worker's answer |
+| `no_effect` | A test-fix turn changed no code and a second gate run was red already, so the gate did not run again; look at the worker's answer |
 | `change_finished` | Tell the operator in plain language what was built, tested, reviewed and decided, and name open notes; `boss summary <change>` shows it again |
 | `run_failed` | Name the cause and what must happen next |
 | `queue_empty` | Say so and ask for or suggest the next change |
@@ -506,7 +506,9 @@ is needed. For an unsupervised run, give the explicit `boss resume` command.
   A `standstill` request keeps the worker running and offers `wait`, `prompt`
   (prompt the same session again) and `inspect` (stop the turn); progress
   closes it by itself. A `long_turn` message is only a notice. A fix turn that
-  changed no code brings a `no_effect` message and no new gate. `[workers]`
+  changed no code gets one more gate run, because the cause may lie outside the
+  change; the next one without a change brings a `no_effect` message and no new
+  gate. An answered question always brings a new gate run. `[workers]`
   in `boss.toml` sets `standstill_min`, `long_turn_notice_min`,
   `leftover_job_grace_min`, `read_failure_min` and the boolean `plan_ahead`.
 - Other actionable stops (`prompt_failed`, `worker_settle_unavailable`,

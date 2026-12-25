@@ -135,7 +135,7 @@ cmd_escalation() {
   state_read_json "$project" | jq -e '.escalation.change == .active_change' >/dev/null ||
     die_json "no_escalation" "the change has no judged round yet"
   state_update "$project" '
-    .escalation.overrule = {round: ((.escalation.rounds // []) | length) + 1, reason: $r, at: $at} | .updated_at = $at' \
+    .escalation.overrule = {round: (((.escalation.rounds // []) | length) + 1), reason: $r, at: $at} | .updated_at = $at' \
     --arg r "$reason" --arg at "$(now_iso)" || die_json "state_write_failed" "cannot record the overrule"
   journal_append "$project" "escalation of $change overruled for the next judged round: $reason"
   if [ "$json_only" -eq 1 ]; then jq -nc --arg c "$change" --arg r "$reason" '{status: "overruled", change: $c, reason: $r}'

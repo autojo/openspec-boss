@@ -1604,6 +1604,11 @@ cmd_run() {
           local test_out test_rc=0 test_result test_count test_tail fix_rounds apply_runner model_result gate_rc resume_kind counted_fix=0
           set_state_phase "$project" test
           resume_kind="$(printf '%s' "$project_state" | jq -r '.resume_dispatch.kind // empty')"
+          if [ "$resume_kind" = "tests_failed" ] && jq -e '.last_test.result == "pass"' <<<"$project_state" >/dev/null; then
+            # A manual gate passed after the stored failure: test again.
+            state_update "$project" '.resume_dispatch = null | .pending_fix = null | .updated_at = $at' --arg at "$(now_iso)"
+            resume_kind=""
+          fi
           if [ "$resume_kind" = "tests_failed" ]; then
             test_out="$(printf '%s' "$project_state" | jq -c '.resume_dispatch.test // .last_test // empty')"
             if [ -z "$test_out" ] || [ "$test_out" = "null" ]; then
@@ -1616,8 +1621,10 @@ cmd_run() {
             journal_append "$project" "resuming stored test failure for $active; sending fix prompt without re-running the gate"
             test_result="$(printf '%s' "$test_out" | jq -r '.result')"
             test_count="$(printf '%s' "$test_out" | jq -r '.count')"
-          elif questions_answered "$project" "$active" test_fix >/dev/null && jq -e '.last_test != null' <<<"$project_state" >/dev/null; then
-            # The fix turn stopped for a question: continue it before testing again.
+          elif questions_answered "$project" "$active" test_fix >/dev/null && jq -e '.last_test != null and .last_test.result != "pass"' <<<"$project_state" >/dev/null; then
+            # The fix turn stopped for a question: continue it before testing
+            # again. Only a red result is reused; a stored green one says nothing
+            # about the code as it is now.
             test_out="$(jq -c '.last_test' <<<"$project_state")"
             test_result="$(jq -r '.result' <<<"$test_out")"
             test_count="$(jq -r '.count' <<<"$test_out")"
@@ -1661,6 +1668,8 @@ cmd_run() {
           fi
           if [ "$test_result" = "pass" ]; then
             budget_override_clear_kind "$project" "tests_failed" "green test gate"
+            # No fix turn follows that would deliver an open answer.
+            questions_mark_delivered "$project" "$active" test_fix
             set_state_phase "$project" commit
             state_update "$project" '.apply_fix_rounds = 0 | .pending_fix = null | .resume_dispatch = null | .last_result = {status: "tests_passed", change: $c, count: $n, at: $at} | .updated_at = $at' \
               --arg c "$active" --argjson n "$test_count" --arg at "$(now_iso)"
@@ -1739,11 +1748,26 @@ cmd_run() {
               stop_loop=1
               break
             fi
+            local answered_fix=0 tree_after
+            if questions_answered "$project" "$active" test_fix >/dev/null; then answered_fix=1; fi
             questions_mark_delivered "$project" "$active" test_fix
             if turn_raised_question "$project" "$active"; then continue; fi
-            if [ "$tree_before" = "$(turn_tree_fingerprint "$project")" ]; then
-              # The fix turn changed no code: the red gate result is still
-              # valid, so the gate does not run again.
+            tree_after="$(turn_tree_fingerprint "$project")"
+            if [ "$tree_before" = "$tree_after" ] &&
+               { [ "$answered_fix" -eq 1 ] || [ "$(state_read_json "$project" | jq -r '.gate_recheck // ""')" != "$active $tree_after" ]; }; then
+              # The fix turn changed no code, but the cause may lie outside the
+              # change and be gone: run the gate once more for this state of the
+              # code, and again after an answered question.
+              journal_append "$project" "test-fix turn for $active changed no code; running the gate once more in case the cause was outside the change"
+              state_update "$project" '
+                .apply_fix_rounds = ((.apply_fix_rounds // 0) + 1)
+                | .gate_recheck = $k | .resume_dispatch = null | .pending_fix = null
+                | .updated_at = $at' --arg k "$active $tree_after" --arg at "$(now_iso)"
+              continue
+            fi
+            if [ "$tree_before" = "$tree_after" ]; then
+              # Still red after that second gate run: the result stays valid, so
+              # the gate does not run again.
               journal_append "$project" "test-fix turn for $active changed no code; the $test_result gate result stays valid and the gate does not run again"
               chat_message_add "$project" no_effect "$active" \
                 "The test-fix turn for $active ended without any change to the code, so the red gate result stays valid and the gate was not run again. The fix attempt counts against the budget." \

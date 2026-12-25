@@ -1,3 +1,16 @@
+## 3.0.5
+
+- `BOSS_VERSION` is `3.0.5`.
+- The test gate always runs before a commit. When a question from a test-fix
+  turn was answered after a green `boss test`, the stored green result was used
+  for every later test phase of the change, so review fixes were committed
+  untested.
+- A red gate whose cause lies outside the change no longer loops: after a fix
+  turn without a code change the gate runs once more, and after every answered
+  question. Before, the old red result went back to the worker until the budget
+  was used up and the effort was raised.
+- `boss escalation overrule` works. It always failed with `state_write_failed`.
+
 ## 3.0.4
 
 - `BOSS_VERSION` is `3.0.4`.

@@ -353,9 +353,12 @@ finished. A usage limit is checked before `finished` because Claude ends the
 turn normally when it hits one.
 
 - `finished` starts the next phase. After a finished apply the test gate
-  starts directly. A test-fix turn that changed no code does not run the gate
-  again: the red result stays valid, the chat session gets a `no_effect`
-  message and the attempt counts against the budget.
+  starts directly. After a test-fix turn that changed no code the gate runs
+  once more, because the cause may lie outside the change; it also runs after
+  every answered question. If the next turn changes nothing either, the red
+  result stays valid and the chat session gets a `no_effect` message. Every
+  attempt counts against the budget. A stored green result never replaces a
+  gate run.
 - `question`: a turn that ended without its expected result (plan: the change
   artifacts, apply: all tasks ticked) and without `boss ask` hands its last
   answer to the chat session as a worker question when it contains one.

@@ -308,8 +308,9 @@ check_eq "archive fail: no archive dir" "0" "$(ls -d "$P_ARCH"/openspec/changes/
 check_eq "archive fail: branch kept" "boss/archive-fail" "$(git -C "$P_ARCH" branch --show-current)"
 check_eq "archive fail: base not merged" "0" "$(git -C "$P_ARCH" log master --oneline --grep='apply archive-fail' | wc -l | tr -d ' ')"
 
-# A test-fix turn that changes no code does not run the gate again (the red
-# result stays valid), the chat session is told and the attempt is counted.
+# A test-fix turn that changes no code runs the gate once more, because the
+# cause may lie outside the change. The next one does not (the red result stays
+# valid), the chat session is told; every attempt is counted.
 new_stub_state fix-no-change
 P_FNC="$TMP/proj-fix-no-change"
 make_project "$P_FNC" $'[limits]\nmax_apply_fix_rounds = 2' $'[roles]\nplan = "opencode"\napply = "opencode"'
@@ -326,9 +327,58 @@ git -C "$P_FNC" commit -qm "seed fnc-one"
 seed_quota_active_state "$P_FNC" "fnc-one" apply
 out="$(HERDR_NEVER_FIX=1 HERDR_FIX_NOTHING=1 run_boss run --project "$P_FNC" --once --json)"
 check_eq "fix no change: budget pause after the counted attempts" "tests_failed" "$(printf '%s' "$out" | jq -r '.outcome')"
-check_eq "fix no change: the gate ran once" "1" "$(grep -c 'test gate for fnc-one: fail' "$P_FNC/.boss/journal.md" || true)"
+check_eq "fix no change: the gate ran once more, not three times" "2" "$(grep -c 'test gate for fnc-one: fail' "$P_FNC/.boss/journal.md" || true)"
 check_contains "fix no change: reason journalled" "changed no code" "$(cat "$P_FNC/.boss/journal.md")"
 check_eq "fix no change: the chat session was told" "true" "$(python3 "$ROOT/runtime/lib/boss_state.py" inbox-list "$P_FNC" | jq -e 'any(.[]; .kind == "no_effect")' >/dev/null && echo true || echo false)"
 check_eq "fix no change: each fix prompt was sent" "2" "$(grep -c '^test-fix$' "$HERDR_STUB_LOG" || true)"
+
+# The cause was outside the change and is gone: the second gate run is green
+# and the change goes on without using up the budget.
+new_stub_state fix-outside-cause
+P_FOC="$TMP/proj-fix-outside-cause"
+make_project "$P_FOC" $'[limits]\nmax_apply_fix_rounds = 3' $'[roles]\nplan = "opencode"\napply = "opencode"'
+cat >"$STUB/foc-gate.sh" <<GATEEOF
+#!/usr/bin/env bash
+echo run >>"$STUB/foc-runs"
+if [ "\$(grep -c . "$STUB/foc-runs")" -eq 1 ]; then echo "1 passed, 1 failed"; exit 1; fi
+echo "2 passed, 0 failed"
+GATEEOF
+chmod +x "$STUB/foc-gate.sh"
+sed -i "s|^command = .*|command = \"$STUB/foc-gate.sh\"|" "$P_FOC/boss.toml"
+seed_change "$P_FOC" "foc-one"
+git -C "$P_FOC" add openspec/changes/foc-one
+git -C "$P_FOC" commit -qm "seed foc-one"
+seed_quota_active_state "$P_FOC" "foc-one" apply
+out="$(HERDR_NEVER_FIX=1 HERDR_FIX_NOTHING=1 run_boss run --project "$P_FOC" --once --json)"
+check_eq "outside cause: change archived" "1" "$(printf '%s' "$out" | jq -r '.archived | length')"
+check_eq "outside cause: one fix prompt" "1" "$(grep -c '^test-fix$' "$HERDR_STUB_LOG" || true)"
+check_eq "outside cause: two gate runs" "2" "$(grep -c . "$STUB/foc-runs")"
+
+# A stored green result never replaces the gate: an answered question of a fix
+# turn that was never delivered, or a stored failure older than a green manual
+# run, must not carry untested code into a commit.
+for green_case in answer dispatch; do
+  new_stub_state "stored-green-$green_case"
+  P_SG="$TMP/proj-stored-green-$green_case"
+  make_project "$P_SG" "" $'[roles]\nplan = "opencode"\napply = "opencode"'
+  printf '#!/usr/bin/env bash\necho run >>"%s"\necho "2 passed, 0 failed"\n' "$STUB/sg-runs" >"$STUB/sg-gate.sh"
+  chmod +x "$STUB/sg-gate.sh"
+  sed -i "s|^command = .*|command = \"$STUB/sg-gate.sh\"|" "$P_SG/boss.toml"
+  seed_change "$P_SG" "sg-one"
+  git -C "$P_SG" add openspec/changes/sg-one
+  git -C "$P_SG" commit -qm "seed sg-one"
+  seed_quota_active_state "$P_SG" "sg-one" test
+  jq --arg case "$green_case" '
+    .last_test = {result: "pass", count: 1, command: "old", log: ""}
+    | if $case == "answer" then
+        .questions = [{id: "q-1", change: "sg-one", what: "test_fix", role: "apply", category: "technical", question: "x", answer: "y", delivered_at: null}]
+      else .resume_dispatch = {kind: "tests_failed", source: "no_change", test: {result: "fail", count: 1, command: "old", log: ""}} end' \
+    "$P_SG/.boss/state.json" >"$STUB/sg.json" && mv "$STUB/sg.json" "$P_SG/.boss/state.json"
+  out="$(run_boss run --project "$P_SG" --once --json)"
+  check_eq "stored green ($green_case): change archived" "1" "$(printf '%s' "$out" | jq -r '.archived | length')"
+  check_eq "stored green ($green_case): the gate ran" "1" "$(grep -c . "$STUB/sg-runs" 2>/dev/null || true)"
+  [ "$green_case" != answer ] || check_eq "stored green: the answer counts as delivered" "true" "$(jq -r '.questions[0].delivered_at != null' "$P_SG/.boss/state.json")"
+  check_eq "stored green ($green_case): no fix prompt" "0" "$(grep -c '^test-fix$' "$HERDR_STUB_LOG" || true)"
+done
 
 finish_case

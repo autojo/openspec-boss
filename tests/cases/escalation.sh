@@ -491,4 +491,12 @@ BOSS_HANDOVER_ASK_OLD=0 lib_fn escalation_take_step "$P_H" hand-a "$DEC" 6 stuck
 check_contains "handover: with the account of the old session" "I tried a lock and it deadlocks" "$(cat "$P_H/.boss/handover/hand-a-2.md")"
 check_eq "handover: events are recorded" "handover handover" "$(jq -r '[.escalation.events[].type] | join(" ")' "$P_H/.boss/state.json")"
 
+# The command itself records the overrule for the next judged round.
+P_OVR="$TMP/proj-overrule"
+make_project "$P_OVR"
+mkdir -p "$P_OVR/.boss"
+printf '{"active_change":"ovr-a","escalation":{"change":"ovr-a","rounds":[{"round":1}]}}\n' >"$P_OVR/.boss/state.json"
+check_eq "overrule command: recorded" "overruled" "$(run_boss escalation overrule --reason "it is progress" --project "$P_OVR" --json | jq -r '.status')"
+check_eq "overrule command: for the next round" "2|it is progress|ovr-a" "$(jq -r '"\(.escalation.overrule.round)|\(.escalation.overrule.reason)|\(.active_change)"' "$P_OVR/.boss/state.json")"
+
 finish_case
