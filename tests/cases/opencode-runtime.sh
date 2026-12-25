@@ -28,6 +28,50 @@ check_eq "opencode identity: late session id recorded" "ses-late" "$(jq -r '.wor
 check_eq "opencode identity: late session source recorded" "opencode" "$(jq -r '.workers.apply.session_source // empty' "$P_OC_LATE/.boss/state.json")"
 wait 2>/dev/null || true
 
+# The session is listed only after the start wait ended: look again before the prompt.
+P_OC_LATER="$TMP/proj-opencode-later"
+make_project "$P_OC_LATER" "" $'[roles]\napply = "opencode"'
+seed_change "$P_OC_LATER" "oc-later"
+git -C "$P_OC_LATER" add openspec/changes/oc-later
+git -C "$P_OC_LATER" commit -qm "seed oc-later"
+cat >"$STUB/later-list.sh" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-} \${2:-}" = "session list" ]; then
+  [ -f "$P_OC_LATER/.boss/state.json" ] && jq -e '.workers.apply.agent? != null' "$P_OC_LATER/.boss/state.json" >/dev/null 2>&1 || { echo '[]'; exit 0; }
+fi
+exec "$BIN/opencode" "\$@"
+EOF
+mkdir -p "$STUB/later-bin"; mv "$STUB/later-list.sh" "$STUB/later-bin/opencode"; chmod +x "$STUB/later-bin/opencode"
+out="$(BIN="$STUB/later-bin:$BIN" BOSS_OPENCODE_SESSION_WAIT_MS=0 BOSS_OPENCODE_LATE_SESSION_WAIT_MS=20000 \
+  OPENCODE_STUB_SESSION_ID=ses-later OPENCODE_STUB_API_SCRIPT="$STUB/oc-api-now.sh" \
+  run_boss dispatch oc-later --project "$P_OC_LATER" --runner opencode)"
+check_eq "opencode identity: session after the start wait is found before the prompt" "started" "$(printf '%s' "$out" | jq -r '.status')"
+check_eq "opencode identity: session after the start wait recorded" "ses-later" "$(jq -r '.workers.apply.session_id // empty' "$P_OC_LATER/.boss/state.json")"
+
+# Another session that is active in the project directory is never the worker:
+# neither an older one nor the bound chat session.
+for foreign in older chat; do
+  P_OC_FOREIGN="$TMP/proj-opencode-foreign-$foreign"
+  make_project "$P_OC_FOREIGN" "" $'[roles]\napply = "opencode"'
+  seed_change "$P_OC_FOREIGN" "oc-foreign"
+  git -C "$P_OC_FOREIGN" add openspec/changes/oc-foreign
+  git -C "$P_OC_FOREIGN" commit -qm "seed oc-foreign"
+  created=$(( $(date +%s%3N) - 60000 ))
+  if [ "$foreign" = chat ]; then
+    created=$(( created + 600000 ))
+    mkdir -p "$P_OC_FOREIGN/.boss"
+    printf '{"id":"chat-1","pane_id":"pane-chat","kind":"opencode","session_id":"ses-foreign"}\n' >"$P_OC_FOREIGN/.boss/chat.json"
+  fi
+  : >"$STUB/foreign-api.log"
+  out="$(BOSS_OPENCODE_SESSION_WAIT_MS=300 BOSS_OPENCODE_LATE_SESSION_WAIT_MS=300 \
+    OPENCODE_STUB_SESSION_ID=ses-foreign OPENCODE_STUB_SESSION_CREATED_MS="$created" \
+    OPENCODE_STUB_API_LOG="$STUB/foreign-api.log" OPENCODE_STUB_API_SCRIPT="$STUB/oc-api-now.sh" \
+    run_boss dispatch oc-foreign --project "$P_OC_FOREIGN" --runner opencode 2>&1 || true)"
+  check_contains "opencode identity: $foreign session is not the worker" "model_mismatch" "$out"
+  check_eq "opencode identity: $foreign session not recorded" "" "$(jq -r '.workers.apply.session_id // empty' "$P_OC_FOREIGN/.boss/state.json")"
+  check_eq "opencode identity: nothing sent to the $foreign session" "0" "$(grep -c '^post ' "$STUB/foreign-api.log" || true)"
+done
+
 P_OC_REUSE="$TMP/proj-opencode-reuse"
 make_project "$P_OC_REUSE" "" $'[roles]\napply = "opencode"'
 sed -i 's|^command = .*|command = "sleep 3; echo 2 passed, 0 failed"|' "$P_OC_REUSE/boss.toml"

@@ -339,9 +339,12 @@ case "${1:-} ${2:-}" in
     fi
     if [ -n "${HERDR_STUB_ROUND_DIR:-}" ]; then
       oc_now_ms="$(date +%s%3N)"
-      if [ ! -f "$HERDR_STUB_ROUND_DIR/opencode-default-session.created" ]; then
-        printf '%s\n' "$oc_now_ms" >"$HERDR_STUB_ROUND_DIR/opencode-default-session.created"
-      fi
+      # Like the real OpenCode, every start creates a session of its own.
+      oc_n=$(( $(cat "$HERDR_STUB_ROUND_DIR/opencode-default-session.count" 2>/dev/null || printf 0) + 1 ))
+      printf '%s\n' "$oc_n" >"$HERDR_STUB_ROUND_DIR/opencode-default-session.count"
+      if [ "$oc_n" -eq 1 ]; then oc_id=ses-default; else oc_id="ses-default-$oc_n"; fi
+      printf '%s\n' "$oc_id" >"$HERDR_STUB_ROUND_DIR/opencode-default-session.id"
+      printf '%s\n' "$oc_now_ms" >"$HERDR_STUB_ROUND_DIR/opencode-default-session.created"
       printf '%s\n' "$oc_now_ms" >"$HERDR_STUB_ROUND_DIR/opencode-default-session.updated"
     fi
     printf '{"result":{}}\n'
@@ -608,7 +611,7 @@ case "${1:-}" in
       if [ -n "${HERDR_STUB_ROUND_DIR:-}" ] && [ -f "$HERDR_STUB_ROUND_DIR/opencode-default-session.updated" ]; then
         created="$(cat "$HERDR_STUB_ROUND_DIR/opencode-default-session.created" 2>/dev/null || cat "$HERDR_STUB_ROUND_DIR/opencode-default-session.updated" 2>/dev/null)"
         updated="$(cat "$HERDR_STUB_ROUND_DIR/opencode-default-session.updated" 2>/dev/null)"
-        printf '[{"id":"ses-default","directory":"%s","created":%s,"updated":%s}]\n' "${OPENCODE_STUB_SESSION_DIR:-$PWD}" "$created" "$updated"
+        printf '[{"id":"%s","directory":"%s","created":%s,"updated":%s}]\n' "$(cat "$HERDR_STUB_ROUND_DIR/opencode-default-session.id" 2>/dev/null || printf ses-default)" "${OPENCODE_STUB_SESSION_DIR:-$PWD}" "$created" "$updated"
         exit 0
       fi
       printf '[]\n'
@@ -696,7 +699,9 @@ case "${1:-}" in
         exec env OPENCODE_STUB_SESSION_ID="${api_sid:-ses-default}" "$OPENCODE_STUB_API_SCRIPT" "$api_path"
       fi
       if [ -n "${OPENCODE_STUB_API_FILE:-}" ] && [ -f "$OPENCODE_STUB_API_FILE" ]; then
-        cat "$OPENCODE_STUB_API_FILE"
+        # Fixtures name the first session; answer for the requested one.
+        api_sid="${api_path#/api/session/}"
+        sed "s/\"ses-default\"/\"${api_sid%%/*}\"/" "$OPENCODE_STUB_API_FILE"
         exit 0
       fi
       exit 1
@@ -873,6 +878,7 @@ new_stub_state() {
   export HERDR_STUB_ROUND_DIR="$STUB"
   export HERDR_AGENT_START_LOG="$STUB/starts.log"
   export BOSS_OPENCODE_SESSION_WAIT_MS="${BOSS_OPENCODE_SESSION_WAIT_MS:-0}"
+  export BOSS_OPENCODE_LATE_SESSION_WAIT_MS="${BOSS_OPENCODE_LATE_SESSION_WAIT_MS:-0}"
   : >"$HERDR_STUB_LOG"
   : >"$HERDR_AGENT_START_LOG"
 }

@@ -1,3 +1,13 @@
+## 3.0.2
+
+- `BOSS_VERSION` is `3.0.2`.
+- The boss looks again for the session of a new OpenCode worker right before the
+  prompt (up to 120 s). On a loaded machine the session can be listed long after
+  the worker looks ready; the change then stopped with `model_mismatch`.
+- Only an OpenCode session that was created after the worker started counts as
+  its session. Before, another session that was active in the same directory,
+  such as an OpenCode boss chat, could be taken for the worker.
+
 ## 3.0.1
 
 - `BOSS_VERSION` is `3.0.1`.

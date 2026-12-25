@@ -5,7 +5,7 @@
 
 set -u
 
-BOSS_VERSION="3.0.1"
+BOSS_VERSION="3.0.2"
 
 # Private per-process cache file for the validated project configuration.
 # runtime/bin/boss creates it with mktemp (mode 0600) and removes it on exit;
@@ -31,6 +31,7 @@ BOSS_MAX_APPLY_FIX_ROUNDS="${BOSS_MAX_APPLY_FIX_ROUNDS:-}"
 BOSS_MAX_REVIEW_ROUNDS="${BOSS_MAX_REVIEW_ROUNDS:-}"
 # A new session took up to 7 s to be listed on a loaded Raspberry Pi.
 BOSS_OPENCODE_SESSION_WAIT_MS="${BOSS_OPENCODE_SESSION_WAIT_MS:-15000}"
+BOSS_OPENCODE_LATE_SESSION_WAIT_MS="${BOSS_OPENCODE_LATE_SESSION_WAIT_MS:-120000}"
 BOSS_CODEX_SETTLE_QUIET_MS="${BOSS_CODEX_SETTLE_QUIET_MS:-15000}"
 BOSS_CODEX_SETTLE_POLL_MS="${BOSS_CODEX_SETTLE_POLL_MS:-500}"
 BOSS_ARTIFACT_GUARD_TIMEOUT_MS="${BOSS_ARTIFACT_GUARD_TIMEOUT_MS:-180000}"
@@ -2119,29 +2120,35 @@ opencode_session_ids_json_for_dir() {
 }
 
 # opencode_resolve_session_id <dir> <since-ms> <before-json|null> [<timeout-ms>]
-# -- resolve an OpenCode session for <dir>. A session matches when it is not in
-# the pre-start id snapshot (when one is given) or its created/updated time is
-# at/after <since-ms>. Polls until <timeout-ms>. Returns 0 and prints the id,
-# 1 when the CLI is available but no session matched, or 2 when the CLI/server
-# is unavailable.
+# -- resolve the OpenCode session of a worker in <dir>. With a pre-start id
+# snapshot the session must be missing there and created at/after <since-ms>;
+# with null it must have been updated since then. Another session that is only
+# active in the same directory (the operator's chat) must never be taken for the
+# worker, so the bound chat session and the recorded sessions of other workers
+# never match. Polls until <timeout-ms>.
+# Returns 0 and prints the id, 1 when the CLI is available but no session
+# matched, or 2 when the CLI/server is unavailable.
 opencode_resolve_session_id() {
   local dir="$1" since="${2:-0}" before="${3:-[]}" timeout_ms="${4:-0}"
-  local deadline seen_available=0 list id dir_real now
+  local deadline seen_available=0 list id dir_real now taken
   case "$since" in ''|*[!0-9]*) since=0 ;; esac
   case "$timeout_ms" in ''|*[!0-9]*) timeout_ms=0 ;; esac
   if ! printf '%s' "$before" | jq -e 'type == "array" or . == null' >/dev/null 2>&1; then
     before='[]'
   fi
   dir_real="$(canonical_path "$dir" 2>/dev/null || printf '%s' "$dir")"
+  taken="$( { jq -c '[.session_id]' "$(project_home "$dir")/.boss/chat.json"; state_read_json "$dir" | jq -c '[.workers[]?.session_id?]'; } 2>/dev/null \
+    | jq -cs 'add // [] | map(select(. != null))' 2>/dev/null || true)"
+  [ -n "$taken" ] || taken='[]'
   deadline=$(( $(now_ms) + timeout_ms ))
   while :; do
     if list="$(opencode_session_list_json "$dir")"; then
       seen_available=1
       id="$(printf '%s' "$list" | jq -r --arg dir "$dir" --arg real "$dir_real" \
-        --argjson since "$since" --argjson before "$before" '
+        --argjson since "$since" --argjson before "$before" --argjson taken "$taken" '
         ($before // null) as $b
         | [ .[]? | select(type == "object")
-            | select((.id // "") != "")
+            | select((.id // "") != "" and (.id as $i | ($taken | index($i)) == null))
             | select(((.directory // "") == $dir) or ((.directory // "") == $real))
             | . as $s
             | select(
@@ -2149,7 +2156,7 @@ opencode_resolve_session_id() {
                   (((($s.updated // $s.created // 0) | tonumber? // 0)) >= $since)
                 else
                   (($b | index($s.id)) == null)
-                  or (((($s.updated // $s.created // 0) | tonumber? // 0)) >= $since)
+                  and (((($s.created // $s.updated // 0) | tonumber? // 0)) >= $since)
                 end)
           ]
         | sort_by(((.updated // .created // 0) | tonumber? // 0),
@@ -2581,10 +2588,21 @@ opencode_session_advanced_since() {
 # when the CLI/server is unavailable. The worker JSON is printed in all cases.
 opencode_worker_backfill() {
   local project="$1" key="$2" worker="$3" cwd="$4" since="${5:-0}" timeout_ms="${6:-$BOSS_OPENCODE_SESSION_WAIT_MS}"
-  local sid rc=0
+  local sid rc=0 before=null started
   sid="$(worker_opencode_session_id "$worker")"
   if [ -z "$sid" ]; then
-    sid="$(opencode_resolve_session_id "$cwd" "$since" null "$timeout_ms")" || rc=$?
+    # The prompt may have found and recorded it after the caller read the worker.
+    sid="$(state_read_json "$project" | jq -r --arg k "$key" --argjson w "$worker" '
+      .workers[$k] | select(type == "object" and .kind == "opencode" and .pane_id == $w.pane_id and .agent == $w.agent
+        and .started_ms == $w.started_ms) | .session_id // empty' 2>/dev/null || true)"
+    [ -z "$sid" ] || worker="$(jq -c --arg sid "$sid" '.session_id = $sid | .session_source = "opencode"' <<<"$worker")"
+  fi
+  if [ -z "$sid" ]; then
+    # The start time of the worker is the stronger evidence: its session was
+    # created after it.
+    started="$(jq -r '.started_ms // empty' <<<"$worker" 2>/dev/null || true)"
+    case "$started" in ''|*[!0-9]*) ;; *) since="$started"; before='[]' ;; esac
+    sid="$(opencode_resolve_session_id "$cwd" "$since" "$before" "$timeout_ms")" || rc=$?
     if [ "$rc" -eq 0 ] && [ -n "$sid" ]; then
       worker="$(printf '%s' "$worker" | jq -c --arg sid "$sid" '.session_id = $sid | .session_source = "opencode"')"
       state_update_worker_session "$project" "$key" "$sid" "opencode"
@@ -2595,6 +2613,20 @@ opencode_worker_backfill() {
     return 0
   fi
   return "$rc"
+}
+
+# opencode_late_session_id <project> <agent> <cwd> -- a loaded machine lists a
+# new session long after its worker looks ready. Look again right before the
+# prompt, because a pinned runner without a session stops the change.
+opencode_late_session_id() {
+  local project="$1" agent="$2" cwd="$3" entry key worker
+  entry="$(state_read_json "$project" | jq -c --arg a "$agent" \
+    '[(.workers // {}) | to_entries[] | select(.value.agent? == $a)][0] // empty' 2>/dev/null || true)"
+  [ -n "$entry" ] || return 0
+  key="$(jq -r '.key' <<<"$entry")"
+  worker="$(jq -c '.value' <<<"$entry")"
+  worker="$(opencode_worker_backfill "$project" "$key" "$worker" "$cwd" 0 "$BOSS_OPENCODE_LATE_SESSION_WAIT_MS" 2>/dev/null || true)"
+  worker_opencode_session_id "$worker"
 }
 
 # worker_start_failure_extra <herdr-output> <kind> <runner> <pane> <tab> --
@@ -2873,6 +2905,9 @@ Delivery tag (ignore): $nonce"
     local pin_project pin_rc=0 pin_json prompt_body prompt_out prompt_rc prompt_id
     local oc_role="${codex_role:-apply}"
     pin_project="${codex_project:-$cwd}"
+    if [ -z "$sid" ] && [ -n "$(jq -r '.model // empty' <<<"${codex_runner:-null}" 2>/dev/null || true)" ]; then
+      sid="$(opencode_late_session_id "$pin_project" "$agent" "$cwd")"
+    fi
     if [ -n "$sid" ]; then
       wait_opencode_idle_boundary "$sid" "${BOSS_OPENCODE_PREPROMPT_TIMEOUT_MS:-$(worker_minutes_ms "$cwd" leftover_job_grace)}" "$cwd" "$agent" || pre_rc=$?
       if [ "$pre_rc" -ne 0 ]; then

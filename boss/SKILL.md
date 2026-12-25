@@ -4,7 +4,7 @@ description: Makes this chat session the boss of an autonomous OpenSpec run in t
 allowed-tools: Bash(openspec:*), Bash(boss:*)
 license: MIT
 metadata:
-  version: "3.0.1"
+  version: "3.0.2"
 ---
 
 # Boss – autonomous OpenSpec change loop
