@@ -694,6 +694,30 @@ def descendants(rows, roots):
     return out
 
 
+def session_pids(rows, session):
+    """Pids whose environment names the OpenCode session: /proc where it exists,
+    else ps, which hides the environment of macOS system programs."""
+    import subprocess
+    marker = "OPENCODE_SESSION_ID=" + session
+    if os.path.isdir("/proc/self"):
+        found = set()
+        for row in rows:
+            try:
+                with open("/proc/%d/environ" % row["pid"], "rb") as handle:
+                    if marker.encode() in handle.read().split(b"\0"):
+                        found.add(row["pid"])
+            except OSError:
+                pass
+        return found
+    try:
+        out = subprocess.run(["ps", "-Eaxww", "-o", "pid=,command="],
+                             capture_output=True, text=True, errors="replace", timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    parts = (line.split() for line in out.splitlines())
+    return {int(p[0]) for p in parts if p and p[0].isdigit() and marker in p[1:]}
+
+
 def process_cwds(pids):
     """Working directories by pid: /proc where it exists, else lsof."""
     import subprocess
@@ -852,6 +876,13 @@ def main(argv):
         roots = [int(x) for x in rest[rest.index("--roots") + 1].split(",") if x.isdigit()] if "--roots" in rest else []
         table = parse_ps(data)
         rows = descendants(table, roots)
+        if "--session" in rest:
+            seeds = session_pids(table, rest[rest.index("--session") + 1])
+            have = {r["pid"] for r in rows} | set(roots)
+            for row in [r for r in table if r["pid"] in seeds] + descendants(table, list(seeds)):
+                if row["pid"] not in have:
+                    have.add(row["pid"])
+                    rows.append(row)
         if "--also" in rest:
             also = {int(x) for x in rest[rest.index("--also") + 1].split(",") if x.isdigit()}
             have = {r["pid"] for r in rows}

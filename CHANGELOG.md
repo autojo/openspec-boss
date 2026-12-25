@@ -1,3 +1,16 @@
+## 3.0.4
+
+- `BOSS_VERSION` is `3.0.4`.
+- Background jobs that an OpenCode worker leaves running are ended after
+  `leftover_job_grace_min`. They run below the shared OpenCode service, so the
+  boss did not find them below the worker's tab: the change stood still without
+  naming the cause. OpenCode's job list now decides which jobs belong to the
+  worker's session; a job that cannot be ended is reported in the chat.
+- CPU time of commands that an OpenCode worker runs counts as progress, so a
+  long silent test is no standstill.
+- `boss/SKILL.md`: deriving changes from the goal also looks at open changes and
+  queues an existing one under its own name.
+
 ## 3.0.3
 
 - `BOSS_VERSION` is `3.0.3`.

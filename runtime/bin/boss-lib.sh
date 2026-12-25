@@ -5,7 +5,7 @@
 
 set -u
 
-BOSS_VERSION="3.0.3"
+BOSS_VERSION="3.0.4"
 
 # Private per-process cache file for the validated project configuration.
 # runtime/bin/boss creates it with mktemp (mode 0600) and removes it on exit;
@@ -2529,7 +2529,8 @@ wait_opencode_idle_boundary() {
       # A finished worker left a job behind that blocks the next prompt: end
       # what provably belongs to it, then give the session a moment.
       cleared=1
-      if worker_leftovers_clear "$cwd" "$target" "blocks the next prompt"; then
+      if opencode_leftover_jobs_clear "$cwd" "$sid" "blocks the next prompt" ||
+         worker_leftovers_clear "$cwd" "$target" "blocks the next prompt"; then
         deadline=$(( $(now_ms) + 15000 ))
       fi
     fi
@@ -3456,7 +3457,7 @@ worker_leftovers_clear() {
   recorded="$(state_read_json "$project" 2>/dev/null | jq -c '.worker_turn.children // []' 2>/dev/null || printf '[]')"
   also="$(printf '%s' "$recorded" | jq -r 'map(tostring) | join(",")' 2>/dev/null || true)"
   [ -n "$roots" ] || [ -n "$also" ] || return 1
-  rows="$(turn_ps_table | python3 "$(boss_turn_py)" tree --roots "${roots:-0}" --also "$also" --cwd 2>/dev/null || true)"
+  rows="$(turn_ps_table | python3 "$(boss_turn_py)" tree --roots "$roots" --also "$also" --cwd 2>/dev/null || true)"
   [ -n "$rows" ] || return 1
   req="$(jq -nc --argjson r "$(printf '%s' "$rows" | jq -c '.rows')" --arg roots "${roots:-}" --argjson rec "$recorded" --arg p "$project" \
     '{rows: $r, roots: ($roots | split(",") | map(tonumber? // empty)), recorded: $rec, project: $p}')"
@@ -3493,6 +3494,56 @@ worker_leftovers_clear() {
     chat_message_add "$project" standstill "" \
       "A process blocks the next worker step ($why) but it cannot be assigned to the worker, so it was not ended: $(printf '%s' "$foreign" | jq -r '[.[:3][] | "pid \(.pid) \(.command[0:80])"] | join("; ")')" \
       "End it yourself if it is unwanted, then run: boss resume" "" "leftover:$(printf '%s' "$foreign" | jq -r '[.[].pid] | join(",")')" '{}' || true
+  fi
+  [ "$ended" -eq 1 ]
+}
+
+# opencode_leftover_jobs_clear <project> <session-id> <why> -- end the background
+# jobs an OpenCode worker left behind. They run below the shared OpenCode
+# service, not below the worker's pane, so the process tree says nothing about
+# their owner. OpenCode's own job list does: every job carries its session.
+# What cannot be ended is reported to the chat session. Returns 0 when
+# something was ended.
+opencode_leftover_jobs_clear() {
+  local project="$1" sid="$2" why="${3:-blocks the next step}" jobs left id cmd secs ended=0 n i now own
+  own='map(select(.sessionID == $sid and ((.id // "") | test("^[A-Za-z0-9_-]+$"))))'
+  [ -n "$sid" ] || return 1
+  jobs="$(opencode_session_running_jobs_json "$sid")" || return 1
+  # An answer that ignores the session filter must not end foreign jobs.
+  jobs="$(printf '%s' "$jobs" | jq -c --arg sid "$sid" "$own" 2>/dev/null)" || return 1
+  n="$(printf '%s' "$jobs" | jq 'length')"
+  [ "$n" -gt 0 ] || return 1
+  now="$(now_ms)"
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    id="$(printf '%s' "$jobs" | jq -r ".[$i].id")"
+    opencode_api_post_json "/api/experimental/job/$id/cancel?quiet=true" >/dev/null || true
+    i=$((i + 1))
+  done
+  left="$jobs"
+  i=0
+  while [ "$i" -lt 10 ]; do
+    left="$(opencode_session_running_jobs_json "$sid" 2>/dev/null | jq -ce --arg sid "$sid" "$own" 2>/dev/null)" || left="$jobs"
+    [ "$(printf '%s' "$left" | jq 'length')" -gt 0 ] || break
+    sleep_ms 500; i=$((i + 1))
+  done
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    id="$(printf '%s' "$jobs" | jq -r ".[$i].id")"
+    cmd="$(printf '%s' "$jobs" | jq -r ".[$i] | (.command // .title // \"\") | gsub(\"[\\n\\r]+\"; \" \") | .[0:200]")"
+    secs="$(printf '%s' "$jobs" | jq -r --argjson now "$now" ".[$i].time.started // \$now | ((\$now - .) / 1000) | floor | if . < 0 then 0 else . end" 2>/dev/null || printf 0)"
+    if ! printf '%s' "$left" | jq -e --arg id "$id" 'any(.[]; .id == $id)' >/dev/null 2>&1; then
+      journal_append "$project" "ended leftover job $id of the worker session (it ran $((secs / 60)) min): $cmd"
+      state_update "$project" '.leftovers_ended = ((.leftovers_ended // []) + [{job: $id, command: $cmd, duration_s: $secs, why: $why, at: $at}])' \
+        --arg id "$id" --arg cmd "$cmd" --argjson secs "${secs:-0}" --arg why "$why" --arg at "$(now_iso)" 2>/dev/null || true
+      ended=1
+    fi
+    i=$((i + 1))
+  done
+  if [ "$(printf '%s' "$left" | jq 'length')" -gt 0 ]; then
+    chat_message_add "$project" standstill "" \
+      "Background jobs of the worker session block the next worker step ($why) and could not be ended: $(printf '%s' "$left" | jq -r '[.[:3][] | (.command // .title // .id)[0:80]] | join("; ")')" \
+      "End them yourself, then run: boss resume" "" "leftover-jobs:$(printf '%s' "$left" | jq -r '[.[].id] | join(",")')" '{}' || true
   fi
   [ "$ended" -eq 1 ]
 }
@@ -3572,12 +3623,14 @@ turn_ps_table() {
   fi
 }
 
-# turn_children_json <roots> [--cwd] -- {pids, cpu_s, rows} of the processes
-# below the roots. Empty when no roots are known.
+# turn_children_json <roots> [<opencode-session-id>] -- {pids, cpu_s, rows} of the
+# processes below the roots. Commands of an OpenCode worker run below the shared
+# OpenCode service; they are found by the session id in their environment.
+# Empty when neither roots nor a session are known.
 turn_children_json() {
-  local roots="$1"
-  [ -n "$roots" ] || { printf '{"pids":[],"cpu_s":0,"rows":[]}\n'; return 0; }
-  turn_ps_table | python3 "$(boss_turn_py)" tree --roots "$roots" ${2:+"$2"} 2>/dev/null ||
+  local roots="$1" session="${2:-}"
+  [ -n "$roots$session" ] || { printf '{"pids":[],"cpu_s":0,"rows":[]}\n'; return 0; }
+  turn_ps_table | python3 "$(boss_turn_py)" tree --roots "$roots" ${session:+--session "$session"} 2>/dev/null ||
     printf '{"pids":[],"cpu_s":0,"rows":[]}\n'
 }
 
@@ -3933,7 +3986,8 @@ wait_worker_settle() {
         if [ "$poll_fail" -eq 0 ] && [ "$ended" -eq 0 ] && [ "${oc_idle_ready:-0}" -eq 1 ] && [ "${oc_jobs:-0}" -gt 0 ]; then
           [ "$leftover_since" -gt 0 ] || leftover_since="$now"
           if [ $(( now - leftover_since )) -ge "$(worker_minutes_ms "$cwd" leftover_job_grace)" ]; then
-            worker_leftovers_clear "$cwd" "$target" "blocks the end of the turn" || true
+            opencode_leftover_jobs_clear "$cwd" "$sid" "blocks the end of the turn" ||
+              worker_leftovers_clear "$cwd" "$target" "blocks the end of the turn" || true
             leftover_since="$now"
           fi
         else
@@ -4020,8 +4074,8 @@ wait_worker_settle() {
     if [ $(( now - sample_at )) -ge "$sample_ms" ]; then
       sample_at="$now"
       files_sig="$(turn_files_signal "$cwd" "$change" "$start_ms")"
-      if [ -n "$roots" ]; then
-        tree="$(turn_children_json "$roots")"
+      if [ -n "$roots" ] || { [ "$mode" = "opencode" ] && [ -n "$sid" ]; }; then
+        tree="$(turn_children_json "$roots" "$([ "$mode" != "opencode" ] || printf '%s' "$sid")")"
         cpu_sig="cpu$(printf '%s' "$tree" | jq -r '((.cpu_s // 0) / 2 | floor)' 2>/dev/null || true)"
         children_pids="$(printf '%s' "$tree" | jq -c '.pids // []' 2>/dev/null || printf '[]')"
         if [ "$children_pids" != "[]" ] && [ "$ended" -eq 0 ]; then turn_record_children "$cwd" "$children_pids"; fi

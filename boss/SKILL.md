@@ -4,7 +4,7 @@ description: Makes this chat session the boss of an autonomous OpenSpec run in t
 allowed-tools: Bash(openspec:*), Bash(boss:*)
 license: MIT
 metadata:
-  version: "3.0.3"
+  version: "3.0.4"
 ---
 
 # Boss – autonomous OpenSpec change loop
@@ -276,16 +276,20 @@ ever writing `~/.codex/config.toml`.
 On a `derive_changes` message, or when the operator asks for goal-driven work:
 
 1. Read `openspec/goal.md`, the specs under `openspec/specs/`, the archive
-   under `openspec/changes/archive/`, the parked changes and `boss queue`.
+   under `openspec/changes/archive/`, the open changes under
+   `openspec/changes/`, the parked changes and `boss queue`.
 2. Name what the goal needs and the project does not yet have. A part that the
-   specs or the archive already cover gets no change.
+   specs or the archive already cover gets no change. When an open change
+   already plans a part, queue that change under its own name instead of a
+   second one. Skip a change whose open tasks only the operator can do, for
+   example on a device, and tell the operator.
 3. Cut the rest into small, independent changes in a sensible order, each with
    a descriptive kebab-case name. Aim for the next two or three, not the whole
    plan.
 4. Queue each one without asking for approval:
    `boss queue add <change> --origin derived --scope "<what it does; the part of
-   the goal it serves>"`. Tell the operator briefly which changes you queued and
-   why.
+   the goal it serves>"`. Keep the scope to one short sentence.
+   Tell the operator briefly which changes you queued and why.
 5. Invent no aim that the goal does not contain. A useful improvement outside
    the goal is only suggested to the operator, never queued.
 6. A part of the goal that is too unclear to cut into a change is a product

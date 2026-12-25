@@ -266,6 +266,50 @@ check_contains "leftovers: the TERM-resistant one needed KILL" "with KILL after 
 check_contains "leftovers: a process that obeys TERM is ended with TERM" "with TERM (it ran" "$(cat "$P_WT/.boss/journal.md")"
 check_contains "leftovers: recorded with command and duration" "it ran" "$(cat "$P_WT/.boss/journal.md")"
 
+# 4.1 leftover jobs of an OpenCode worker run below the shared OpenCode service:
+# the job list of the session decides, a job that stays is reported.
+reset_wt
+rm -f "$STUB/oc-cancelled"
+out="$(drive '
+opencode_session_running_jobs_json() {
+  jq -nc --arg gone "$(cat "$STUB/oc-cancelled" 2>/dev/null)" "[
+    {id: \"sh_own\", sessionID: \"ses-w\", command: \"sleep 2000\", time: {started: (1798000000000 - 720000)}},
+    {id: \"sh_stuck\", sessionID: \"ses-w\", command: \"make stuck\", time: {started: 1798000000000}},
+    {id: \"sh_other\", sessionID: \"ses-other\", command: \"keep me\", time: {started: 1798000000000}}]
+    | map(select(.id as \$i | (\$gone | split(\"\n\") | index(\$i)) == null))"
+}
+opencode_api_post_json() {
+  printf "post:%s\n" "$1" >>"$STUB/oc-posts"
+  case "$1" in *sh_own*) printf "sh_own\n" >>"$STUB/oc-cancelled" ;; esac
+}
+rc=0; opencode_leftover_jobs_clear "$P_WT" ses-w "blocks the next prompt" || rc=$?
+printf "rc:%s\n" "$rc"
+jq -c "[.leftovers_ended[] | select(.job != null) | [.job, .command, .duration_s]]" "$P_WT/.boss/state.json"
+inbox_py inbox-list "$P_WT" | jq -r ".[] | select(.kind == \"standstill\") | .text"
+rc=0; opencode_leftover_jobs_clear "$P_WT" "" "x" || rc=$?; printf "no-session:%s\n" "$rc"
+')"
+check_contains "opencode leftovers: something was ended" "rc:0" "$out"
+check_contains "opencode leftovers: recorded with command and duration" '["sh_own","sleep 2000",720]' "$out"
+check_contains "opencode leftovers: only the own job that stays is reported" "could not be ended: make stuck
+rc" "${out/no-session/rc}"
+check_not_contains "opencode leftovers: no job of another session is cancelled" "sh_other" "$(cat "$STUB/oc-posts")"
+check_contains "opencode leftovers: cancelled without a notice to the worker" "sh_own/cancel?quiet=true" "$(cat "$STUB/oc-posts")"
+check_contains "opencode leftovers: journalled" "ended leftover job sh_own of the worker session (it ran 12 min): sleep 2000" "$(cat "$P_WT/.boss/journal.md")"
+check_contains "opencode leftovers: nothing without a session" "no-session:1" "$out"
+
+# 3.1 commands of an OpenCode worker are found by the session in their
+# environment, so their CPU time counts as progress.
+env OPENCODE_SESSION_ID=ses-env-test python3 -c 'import time; time.sleep(60)' &
+ENV_PID=$!
+env OPENCODE_SESSION_ID=ses-env-test2 python3 -c 'import time; time.sleep(60)' &
+ENV_OTHER=$!
+sleep 1
+out="$(drive 'turn_children_json "" ses-env-test | jq -c .pids; turn_children_json "" "" | jq -c .pids')"
+kill "$ENV_PID" "$ENV_OTHER" 2>/dev/null || true
+wait "$ENV_PID" "$ENV_OTHER" 2>/dev/null || true
+check_eq "opencode children: found by session, others not" "[$ENV_PID]
+[]" "$out"
+
 # 3.4 configuration and the doctor warning.
 P_WC="$TMP/proj-workers-config"
 make_project "$P_WC" "" $'[roles]\napply = "opencode"'
