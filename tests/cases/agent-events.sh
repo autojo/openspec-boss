@@ -294,6 +294,18 @@ env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" HERDR_ENV=1 bash -
   heartbeat_tick "$2" || true
 ' _ "$ROOT" "$P_HBD"
 env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" HERDR_ENV=1 bash -c '. "$1/runtime/bin/boss-lib.sh"; heartbeat_tick "$2" || true' _ "$ROOT" "$P_HBD"
+# A held lock whose file is still empty (between taking the lock and naming
+# the holder) is no error and does not lose the heartbeat.
+P_HBE="$TMP/proj-heartbeat-empty-lock"
+make_project "$P_HBE" $'[chat]\nheartbeat_s = 60'
+mkdir -p "$P_HBE/.boss"
+cp "$P_HBD/.boss/state.json" "$P_HBE/.boss/state.json"
+: >"$P_HBE/.boss/test-operation.json"
+: >"$STATE/locks/suite.lock"
+hbe_err="$(env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" HERDR_ENV=1 bash -c '. "$1/runtime/bin/boss-lib.sh"; heartbeat_tick "$2" || true' _ "$ROOT" "$P_HBE" 2>&1)"
+check_eq "heartbeat empty lock file: no error output" "" "$hbe_err"
+check_eq "heartbeat empty lock file: held without a named holder" "true|null" \
+  "$(run_boss events --project "$P_HBE" --json --tail 10 | jq -r '[.events[] | select(.type == "turn-heartbeat")][0].data.suite_lock | "\(.held)|\(.holder)"')"
 touch "$STUB/hb-lock-release"
 wait "$hb_holder" 2>/dev/null || true
 hb_arr="$(run_boss events --project "$P_HBD" --json --tail 100 | jq -c '.events')"

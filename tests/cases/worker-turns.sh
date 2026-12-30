@@ -348,4 +348,22 @@ check_eq "dispatch standstill: worker tab not closed" "0" "$(grep -c '^tab close
 check_eq "dispatch standstill: worker stays recorded" "ds-one" "$(jq -r '.active_change' "$P_DS/.boss/state.json")"
 check_contains "dispatch standstill: worker tab in state" "tab" "$(jq -r '.workers.apply.tab_id // empty' "$P_DS/.boss/state.json")"
 
+# 6 The wait runs in a subshell: what it learned about a dialog or a crash
+# reaches the pause through the state, not through a variable.
+for fail_case in "6 dialog_open" "7 crashed"; do
+  fail_rc="${fail_case%% *}" fail_status="${fail_case#* }"
+  P_FD="$TMP/proj-failure-detail-$fail_status"
+  make_project "$P_FD"
+  seed_quota_active_state "$P_FD" "fd-one" apply
+  out="$(env PATH="$BIN:$PATH" HOME="$HOMEDIR" BOSS_STATE_DIR="$STATE" HERDR_ENV=1 bash -c '
+    . "$1/runtime/bin/boss-lib.sh"; . "$1/runtime/bin/boss-run.sh"
+    (turn_outcome_record "$2" "$4" false "{\"text\":\"Allow this command?\",\"reason\":\"the pane is gone\"}")
+    pause_worker_turn_failure "$2" fd-one apply "$3" apply
+    turn_outcome_record "$2" finished false' _ "$ROOT" "$P_FD" "$fail_rc" "$fail_status" 2>&1)"
+  if [ "$fail_status" = dialog_open ]; then fail_text="Allow this command?"; else fail_text="the pane is gone"; fi
+  check_contains "failure detail ($fail_status): named in the pause" "$fail_text" "$(jq -r '.last_result.reason' "$P_FD/.boss/state.json")"
+  check_not_contains "failure detail ($fail_status): no jq error" "invalid JSON" "$out"
+  check_eq "failure detail ($fail_status): an omitted detail is an empty object" "finished|{}" "$(jq -r '"\(.last_turn.outcome)|\(.last_turn.detail)"' "$P_FD/.boss/state.json")"
+done
+
 finish_case

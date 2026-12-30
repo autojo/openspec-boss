@@ -5,7 +5,7 @@
 
 set -u
 
-BOSS_VERSION="3.0.5"
+BOSS_VERSION="3.0.6"
 
 # Private per-process cache file for the validated project configuration.
 # runtime/bin/boss creates it with mktemp (mode 0600) and removes it on exit;
@@ -3729,7 +3729,9 @@ turn_progress_clear() {
 # turn_outcome_record <project> <outcome> <derived> <detail-json> -- one journal
 # line and the state record for the outcome of a turn.
 turn_outcome_record() {
-  local project="$1" outcome="$2" derived="$3" detail="${4:-{\}}"
+  local project="$1" outcome="$2" derived="$3" detail="${4:-}"
+  # Not as a default in the expansion: bash 3.2 keeps the backslash of {\}.
+  [ -n "$detail" ] || detail='{}'
   BOSS_TURN_OUTCOME="$outcome"
   BOSS_TURN_DETAIL="$detail"
   [ -n "$project" ] && [ -f "$(state_file_for "$project")" ] || return 0
@@ -5018,6 +5020,7 @@ heartbeat_tick() {
   test_op="$(state_dir_for "$project")/test-operation.json"
   test_json='{}'
   [ -f "$test_op" ] && test_json="$(jq -c 'if type == "object" then . else {} end' "$test_op" 2>/dev/null || printf '{}')"
+  [ -n "$test_json" ] || test_json='{}'
   test_log="$(printf '%s' "$test_json" | jq -r '.log // empty' 2>/dev/null || true)"
   [ -n "$test_log" ] || test_log="$(printf '%s' "$state" | jq -r '.last_test.log // .active.last_test.log // empty' 2>/dev/null || true)"
   test_log_info="$(heartbeat_file_info_json "$test_log")"
@@ -5028,7 +5031,9 @@ heartbeat_tick() {
   suite_lock="$(suite_lock_path)"
   if [ -f "$suite_lock" ] && command -v flock >/dev/null 2>&1 && ! flock -n "$suite_lock" -c : >/dev/null 2>&1; then
     suite_held=true
+    # The file is empty for a moment while the lock is taken or released.
     holder="$(jq -c '.' "$suite_lock" 2>/dev/null || printf null)"
+    [ -n "$holder" ] || holder=null
   fi
   worker_json="$(printf '%s' "$state" | jq -c --arg p "$phase" '
     (.worker // .active.worker //

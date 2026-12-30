@@ -511,7 +511,12 @@ worker_failure_cause_json() {
 pause_worker_turn_failure() {
   local project="$1" change="$2" phase="$3" rc="$4" what="$5" status reason result context
   local model_json prompt_failure_json declared actual delivery effort_declared effort_actual effort_status model_pin_json pf_kind pf_role expected_role detail
-  local settle_json settle_summary cause expected
+  local settle_json settle_summary cause expected turn_detail
+  # The wait ran in a subshell, so its variables are gone; the state has them.
+  turn_detail="$(state_read_json "$project" | jq -c --arg rc "$rc" '
+    ({"6": "dialog_open", "7": "crashed"}[$rc]) as $o
+    | if $o != null and .last_turn.outcome == $o then (.last_turn.detail // {}) else {} end' 2>/dev/null || true)"
+  [ -n "$turn_detail" ] || turn_detail='{}'
   settle_json="$(state_read_json "$project" | jq -c '.settle_diagnostic // null' 2>/dev/null || printf null)"
   settle_summary="$(printf '%s' "$settle_json" | jq -r '
     def v: if . == null then "?" else tostring end;
@@ -530,7 +535,7 @@ pause_worker_turn_failure() {
     3)
       status="standstill"
       reason="because the worker made no progress while $what and the turn was stopped$settle_summary"
-      result="$(jq -nc --arg change "$change" --arg phase "$phase" --arg status "$status" --arg what "$what" --arg at "$(now_iso)" --argjson sd "$settle_json" --argjson d "${BOSS_TURN_DETAIL:-{\}}" \
+      result="$(jq -nc --arg change "$change" --arg phase "$phase" --arg status "$status" --arg what "$what" --arg at "$(now_iso)" --argjson sd "$settle_json" --argjson d "$turn_detail" \
         '{status: $status, change: $change, phase: $phase, operation: $what, at: $at, cause: {worker_output: ($d.worker_output // "")}} + (if $sd == null then {} else {settle_diagnostic: $sd} end)')"
       ;;
     8)
@@ -541,7 +546,7 @@ pause_worker_turn_failure() {
       ;;
     6|7)
       if [ "$rc" -eq 6 ]; then status="dialog_open"; else status="crashed"; fi
-      cause="$(jq -nc --argjson d "${BOSS_TURN_DETAIL:-{\}}" '{worker_output: ($d.text // $d.worker_output // $d.last_answer // ""), remedy: ($d.remedy // null), harness_error: ($d.error // $d.reason // null)}')"
+      cause="$(jq -nc --argjson d "$turn_detail" '{worker_output: ($d.text // $d.worker_output // $d.last_answer // ""), remedy: ($d.remedy // null), harness_error: ($d.error // $d.reason // null)}')"
       if [ "$status" = "dialog_open" ]; then
         reason="because the $what worker shows a dialog that needs input: $(jq -r '(.worker_output // "") | gsub("\\s+"; " ") | .[-300:]' <<<"$cause")"
       else

@@ -1,3 +1,14 @@
+## 3.0.6
+
+- `BOSS_VERSION` is `3.0.6`.
+- The supervisor no longer prints `jq: invalid JSON text passed to --argjson`.
+  Its heartbeat read the file of the test lock while the lock was held but its
+  holder not yet written; the heartbeat was skipped until the next look.
+- A pause because of a dialog or a crashed worker names the dialog text or the
+  cause again. Both were lost on the way, so the message ended after
+  "needs input:".
+- An omitted detail of a turn is valid JSON on bash 3.2 (macOS) too.
+
 ## 3.0.5
 
 - `BOSS_VERSION` is `3.0.5`.
