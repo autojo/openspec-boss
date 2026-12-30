@@ -397,4 +397,15 @@ check_contains "event docs: README events command" "boss events [--tail <n>]" "$
 check_contains "event docs: wrapper events" "boss events" "$(cat "$ROOT/commands/opencode/boss-events.md")"
 check_contains "event docs: claude wrapper events" "boss events" "$(cat "$ROOT/commands/claude/boss/events.md")"
 
+# A long journal is larger than one command argument may be (Linux: 32 pages).
+P_LJ="$TMP/proj-long-journal"
+make_project "$P_LJ"
+mkdir -p "$P_LJ/.boss"
+awk 'BEGIN { for (i = 1; i <= 30000; i++) printf "2026-01-01T00:00:00+0000 - long journal entry number %d with some text\n", i; printf "\n" }' >"$P_LJ/.boss/journal.md"
+run_boss status --project "$P_LJ" --json >"$TMP/long-journal.json" 2>"$TMP/long-journal.err" || true
+check_eq "status long journal: no error output" "" "$(cat "$TMP/long-journal.err")"
+check_eq "status long journal: whole text and last entries" "true|true|20|true" \
+  "$(jq -r '[(.journal | startswith("2026-01-01T00:00:00+0000 - long journal entry number 1 ")), (.journal | endswith("number 30000 with some text")), (.journal_tail | length), (.journal_tail[-1] | endswith("number 30000 with some text"))] | map(tostring) | join("|")' "$TMP/long-journal.json")"
+check_contains "status long journal: text output works" "status:" "$(run_boss status --project "$P_LJ" 2>&1 || true)"
+
 finish_case

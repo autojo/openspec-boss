@@ -3,7 +3,7 @@
 # boss-status -- status, queue, goal and journal views.
 
 status_build_json_base() {
-  local project="$1" cfg state queue goal journal_file journal_text journal_tail active_change next_change derived quota_json limits_json
+  local project="$1" cfg state queue goal journal_file journal_tail active_change next_change derived quota_json limits_json
   local effective_limits_json budget_overrides_json supervisor_json test_json="null" state_dir supervisor_mode view="null"
   local events_json chat_json machine_json
   machine_json="$(machine_status_for "$project")"
@@ -29,11 +29,9 @@ status_build_json_base() {
   queue="$(queue_list_json "$project")"
   goal="$(goal_text_of "$project")"
   journal_file="$(journal_file_for "$project")"
-  journal_text=""
-  if [ -f "$journal_file" ]; then
-    journal_text="$(cat "$journal_file" 2>/dev/null || true)"
-  fi
-  journal_tail="$(printf '%s\n' "$journal_text" | awk 'NF' | tail -n 20)"
+  # jq reads the journal itself: a long one does not fit into an argument.
+  [ -r "$journal_file" ] || journal_file=/dev/null
+  journal_tail="$(awk 'NF' "$journal_file" | tail -n 20)"
   quota_json="$(quota_overview_json "$project" "$state" "$cfg" 2>/dev/null || printf '{}')"
   [ -n "$quota_json" ] || quota_json='{}'
   active_change="$(printf '%s' "$state" | jq -r '.active_change // .active.change // .change // empty')"
@@ -50,7 +48,7 @@ status_build_json_base() {
     [ ! -f "$(stop_file_for "$project")" ] || stopping=true
   fi
   jq -nc --arg project "$project" --argjson cfg "$cfg" --argjson s "$state" \
-    --argjson queue "$queue" --arg goal "$goal" --arg goal_reached "$(goal_reached_reason "$project" 2>/dev/null || true)" --arg journal_text "$journal_text" \
+    --argjson queue "$queue" --arg goal "$goal" --arg goal_reached "$(goal_reached_reason "$project" 2>/dev/null || true)" --rawfile journal_text "$journal_file" \
     --arg journal_tail "$journal_tail" --arg next_change "$next_change" \
     --argjson lock_held "$lock_held" --argjson lock_owner "$lock_owner" --argjson stopping "$stopping" --argjson quota "$quota_json" \
     --argjson limits "$limits_json" --argjson effective_limits "$effective_limits_json" \
@@ -191,7 +189,7 @@ status_build_json_base() {
         goal: (if $goal == "" then null else $goal end),
         queue: $queue,
         items: $queue,
-        journal: $journal_text,
+        journal: ($journal_text | until(endswith("\n") | not; .[:-1])),
         journal_tail: ($journal_tail | split("\n") | map(select(length > 0))),
         active: $s.active,
         workers: ($s.workers // {}),

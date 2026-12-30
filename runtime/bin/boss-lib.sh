@@ -5,7 +5,7 @@
 
 set -u
 
-BOSS_VERSION="3.0.6"
+BOSS_VERSION="3.0.7"
 
 # Private per-process cache file for the validated project configuration.
 # runtime/bin/boss creates it with mktemp (mode 0600) and removes it on exit;

@@ -1,3 +1,10 @@
+## 3.0.7
+
+- `BOSS_VERSION` is `3.0.7`.
+- `boss status` works with a long journal. It passed the whole journal to `jq`
+  as one argument and failed with "Argument list too long" once the journal
+  was larger than the system allows (128 KB to 1 MB).
+
 ## 3.0.6
 
 - `BOSS_VERSION` is `3.0.6`.
