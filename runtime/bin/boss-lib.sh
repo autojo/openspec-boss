@@ -5,7 +5,7 @@
 
 set -u
 
-BOSS_VERSION="3.0.7"
+BOSS_VERSION="3.0.8"
 
 # Private per-process cache file for the validated project configuration.
 # runtime/bin/boss creates it with mktemp (mode 0600) and removes it on exit;
@@ -2729,7 +2729,8 @@ start_worker_tab_once() {
     die_json "agent_not_ready" "$msg$(jq -r '.remedy // empty | "; " + .' <<<"$extra") (pane $pane, tab $tab closed)" "$extra"
   fi
 
-  if ! out="$(exec 8>&-; herdr agent wait "$agent" --until idle --timeout "$BOSS_AGENT_TUI_TIMEOUT_MS" 2>&1)"; then
+  # A fresh Codex can rest in "done" instead of "idle"; both take a prompt.
+  if ! out="$(exec 8>&-; herdr agent wait "$agent" --until idle --until "done" --timeout "$BOSS_AGENT_TUI_TIMEOUT_MS" 2>&1)"; then
     extra="$(worker_start_failure_extra "$out" "$kind" "$runner_name" "$pane" "$tab")"
     herdr tab close "$tab" 8>&- >/dev/null 2>&1 || true
     die_json "agent_not_ready" "agent '$agent' not ready before prompting$(jq -r '.remedy // empty | "; " + .' <<<"$extra") (pane $pane)" "$extra"

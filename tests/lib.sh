@@ -364,6 +364,13 @@ case "${1:-} ${2:-}" in
     printf '{"result":{"process_info":{"foreground_processes":[{"pid":9100}]}}}\n'
     ;;
   "agent wait")
+    # A fresh worker rests in this status; waiting only for others times out.
+    if [ -n "${HERDR_STUB_READY_STATUS:-}" ]; then
+      case " $* " in
+        *" --until $HERDR_STUB_READY_STATUS "*) ;;
+        *) printf '{"error":{"code":"timeout","message":"timed out waiting for agent status"}}\n'; exit 1 ;;
+      esac
+    fi
     if [ -n "${HERDR_STUB_WAIT_FAIL_COUNT:-}" ]; then
       wait_file="${HERDR_STUB_WAIT_COUNT_FILE:-${TMPDIR:-/tmp}/herdr-stub-wait-count}"
       wn=0

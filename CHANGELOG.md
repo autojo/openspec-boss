@@ -1,3 +1,10 @@
+## 3.0.8
+
+- `BOSS_VERSION` is `3.0.8`.
+- A fresh worker that Herdr reports as `done` instead of `idle` counts as
+  ready. Codex workers could fail to start with "not ready before prompting"
+  although their input was waiting.
+
 ## 3.0.7
 
 - `BOSS_VERSION` is `3.0.7`.

@@ -162,4 +162,23 @@ check_eq "dispatch manual: manual flag" "true" "$(printf '%s' "$out" | jq -r '.m
 check_eq "dispatch manual: supervised false" "false" "$(printf '%s' "$out" | jq -r '.supervised')"
 check_contains "dispatch manual: hint names supervise" "boss supervise" "$(printf '%s' "$out" | jq -r '.hint')"
 
+# A fresh worker may rest in "done" instead of "idle" (Codex); a dialog
+# ("blocked") is still no ready worker.
+for ready in "done" blocked; do
+  new_stub_state "ready-$ready"
+  P_READY="$TMP/proj-ready-$ready"
+  make_project "$P_READY"
+  seed_change "$P_READY" "ready-one"
+  git -C "$P_READY" add openspec/changes/ready-one
+  git -C "$P_READY" commit -qm "seed ready-one"
+  out="$(HERDR_STUB_READY_STATUS="$ready" BOSS_WORKER_START_RETRIES=0 run_boss dispatch ready-one --project "$P_READY" --no-wait 2>&1 || true)"
+  if [ "$ready" = "done" ]; then
+    check_not_contains "worker ready ($ready): start succeeds" "agent_not_ready" "$out"
+    check_eq "worker ready ($ready): prompt sent" "1" "$(grep -c '^agent prompt ' "$HERDR_STUB_LOG" || true)"
+  else
+    check_contains "worker ready ($ready): start refused" "agent_not_ready" "$out"
+    check_eq "worker ready ($ready): no prompt" "0" "$(grep -c '^agent prompt ' "$HERDR_STUB_LOG" || true)"
+  fi
+done
+
 finish_case
